@@ -8,7 +8,8 @@ use iced::{window, Task};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{mpsc, Arc, RwLock};
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, OnceLock, RwLock};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
 use wry::{dpi, http, Rect, WebView, WebViewBuilder};
 
@@ -48,6 +49,24 @@ impl Slot {
 
 thread_local! {
     static VIEWS: RefCell<HashMap<Slot, WebView>> = RefCell::new(HashMap::new());
+    #[cfg(target_os = "windows")]
+    static WEB_CTX: RefCell<Option<wry::WebContext>> = const { RefCell::new(None) };
+}
+
+static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Đặt thư mục dữ liệu riêng cho WebView2 (trên Windows), giữ tách biệt khi dùng OPENDECK_HOME
+/// và tránh lỗi quyền ghi khi cài trong Program Files.
+pub fn set_cache_dir(dir: PathBuf) {
+    let _ = CACHE_DIR.set(dir);
+}
+
+/// Gốc URL của giao thức `deck`: WebView2 (Windows) ánh xạ sang `http://deck.localhost`.
+pub fn deck_origin() -> &'static str {
+    #[cfg(target_os = "windows")]
+    { "http://deck.localhost" }
+    #[cfg(not(target_os = "windows"))]
+    { "deck://localhost" }
 }
 
 /// Trình sửa của bộ slide đang mở (crate `edit`); `?hpedit` phục vụ trang có đánh số phần tử.
@@ -115,21 +134,33 @@ fn percent_decode(s: &str) -> String {
 
 /// Tạo webview sân khấu cho `slot` trong cửa sổ `id`.
 pub fn create<M: Send + 'static>(id: window::Id, slot: Slot, current: Current, tx: mpsc::Sender<(Slot, String)>, size: (u32, u32), r: R, visible: bool, done: M) -> Task<M> {
+    let origin = deck_origin();
     let url = match slot {
-        Slot::Edit => format!("deck://localhost/__od/edit.html?w={}&h={}", size.0, size.1),
-        _ => format!("deck://localhost/__od/stage.html{}", slot.stage_query(size.0, size.1)),
+        Slot::Edit => format!("{origin}/__od/edit.html?w={}&h={}", size.0, size.1),
+        _ => format!("{origin}/__od/stage.html{}", slot.stage_query(size.0, size.1)),
     };
+    // đoạn nối tối thiểu để nạp gói WASM do wasm-bindgen sinh; không chứa logic
+    let init = format!("import('{origin}/__od/bridge.js').then(async m => {{ await m.default(); window.__od = m; m.ready(); }})");
     window::run(id, move |w| {
-        let v = WebViewBuilder::new()
-            .with_custom_protocol("deck".into(), move |_id, req| serve(&current, req.uri().path(), req.uri().query()))
-            // đoạn nối tối thiểu để nạp gói WASM do wasm-bindgen sinh; không chứa logic
-            .with_initialization_script("import('deck://localhost/__od/bridge.js').then(async m => { await m.default(); window.__od = m; m.ready(); })")
-            .with_ipc_handler(move |req| { let _ = tx.send((slot, req.body().clone())); })
-            .with_background_color(match slot { Slot::Preview => (0xec, 0xee, 0xf1, 255), Slot::Audience => (0, 0, 0, 255), Slot::Edit => (0xec, 0xee, 0xf1, 255), _ => (0x1b, 0x1b, 0x1b, 255) })
-            .with_url(url)
-            .with_bounds(rect(r))
-            .with_visible(visible)
-            .build_as_child(&H(w));
+        let bg = match slot { Slot::Preview => (0xec, 0xee, 0xf1, 255), Slot::Audience => (0, 0, 0, 255), Slot::Edit => (0xec, 0xee, 0xf1, 255), _ => (0x1b, 0x1b, 0x1b, 255) };
+        let build = |b: WebViewBuilder<'_>| {
+            b.with_custom_protocol("deck".into(), move |_id, req| serve(&current, req.uri().path(), req.uri().query()))
+                .with_initialization_script(&init)
+                .with_ipc_handler(move |req| { let _ = tx.send((slot, req.body().clone())); })
+                .with_background_color(bg)
+                .with_url(&url)
+                .with_bounds(rect(r))
+                .with_visible(visible)
+                .build_as_child(&H(w))
+        };
+        #[cfg(target_os = "windows")]
+        let v = WEB_CTX.with(|cell| {
+            let mut slot_ctx = cell.borrow_mut();
+            let ctx = slot_ctx.get_or_insert_with(|| wry::WebContext::new(CACHE_DIR.get().cloned()));
+            build(WebViewBuilder::new_with_web_context(ctx))
+        });
+        #[cfg(not(target_os = "windows"))]
+        let v = build(WebViewBuilder::new());
         match v {
             Ok(v) => VIEWS.with(|m| { m.borrow_mut().insert(slot, v); }),
             Err(e) => eprintln!("Không tạo được webview: {e}"),
@@ -188,5 +219,13 @@ mod tests {
     fn stage_queries() {
         assert!(Slot::Next.stage_query(1920, 1080).contains("mode=final&fade=0&freeze=1"));
         assert!(Slot::Preview.stage_query(1280, 720).starts_with("?w=1280&h=720&look=home"));
+    }
+    #[test]
+    fn deck_origin_matches_os() {
+        if cfg!(target_os = "windows") {
+            assert_eq!(deck_origin(), "http://deck.localhost");
+        } else {
+            assert_eq!(deck_origin(), "deck://localhost");
+        }
     }
 }

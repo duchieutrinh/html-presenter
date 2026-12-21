@@ -327,6 +327,7 @@ impl App {
             gtk::init().expect("Không khởi động được GTK");
         }
         let dirs = Dirs::detect();
+        web::set_cache_dir(dirs.cache.join("webview2"));
         let bin_dir = dirs.data.join("bin");
         let (ai_data, ai_decks) = (dirs.data.clone(), dirs.decks.clone());
         let (gm_data, gm_decks) = (dirs.data.clone(), dirs.decks.clone());
@@ -874,7 +875,10 @@ impl App {
         let ms = monitors::list();
         let target = monitors::pick(&ms, self.prefs.audience_display().as_deref(), self.prefs.swapped());
         let position = match target {
-            Some(m) => window::Position::Specific(iced::Point::new(m.x as f32 + 40.0, m.y as f32 + 40.0)),
+            Some(m) => {
+                let k = monitors::primary_scale();
+                window::Position::Specific(iced::Point::new((m.x as f32 + 40.0) / k, (m.y as f32 + 40.0) / k))
+            }
             // tự kiểm tra trên màn ảo không có trình quản lý cửa sổ: đặt cạnh cửa sổ chính để chụp được cả hai
             None if self.selftest.is_some() => window::Position::Specific(iced::Point::new(self.size.width + 20.0, 0.0)),
             None => window::Position::Centered,
@@ -915,8 +919,9 @@ impl App {
                 self.prefs.set_swapped(!self.prefs.swapped());
                 self.save_prefs();
                 if let Some(m) = monitors::pick(&monitors::list(), self.prefs.audience_display().as_deref(), self.prefs.swapped()) {
+                    let k = if cfg!(target_os = "windows") { self.scales.get(&id).copied().unwrap_or_else(monitors::primary_scale) } else { 1.0 };
                     t.push(window::set_mode(id, window::Mode::Windowed));
-                    t.push(window::move_to(id, iced::Point::new(m.x as f32 + 40.0, m.y as f32 + 40.0)));
+                    t.push(window::move_to(id, iced::Point::new((m.x as f32 + 40.0) / k, (m.y as f32 + 40.0) / k)));
                     t.push(window::set_mode(id, window::Mode::Fullscreen));
                 }
             }
@@ -1531,8 +1536,9 @@ impl App {
                 if let Some(s) = &self.showing {
                     if let Some(m) = monitors::pick(&monitors::list(), self.prefs.audience_display().as_deref(), false) {
                         let id = s.audience;
+                        let k = if cfg!(target_os = "windows") { self.scales.get(&id).copied().unwrap_or_else(monitors::primary_scale) } else { 1.0 };
                         t.push(window::set_mode(id, window::Mode::Windowed));
-                        t.push(window::move_to(id, iced::Point::new(m.x as f32 + 40.0, m.y as f32 + 40.0)));
+                        t.push(window::move_to(id, iced::Point::new((m.x as f32 + 40.0) / k, (m.y as f32 + 40.0) / k)));
                         t.push(window::set_mode(id, window::Mode::Fullscreen));
                     }
                 }

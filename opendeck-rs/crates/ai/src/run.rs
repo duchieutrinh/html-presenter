@@ -244,6 +244,8 @@ pub async fn run_agent(r: AgentRun<'_>, on_event: &mut (dyn FnMut(AgentEvent) + 
     };
     let mut c = tokio::process::Command::new(cmd);
     c.args(argv).current_dir(r.cwd).env_clear().envs(envv).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => return if r.cancel.is_cancelled() { None } else { Some(format!("Không chạy được {}: {e}", p.label)) },
@@ -318,7 +320,18 @@ fn terminate(pid: Option<u32>) {
             libc::kill(p as i32, libc::SIGTERM);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if let Some(p) = pid {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/PID", &p.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = pid;
 }
 fn hard_kill(pid: Option<u32>) {
@@ -328,7 +341,18 @@ fn hard_kill(pid: Option<u32>) {
             libc::kill(p as i32, libc::SIGKILL);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if let Some(p) = pid {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &p.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = pid;
 }
 

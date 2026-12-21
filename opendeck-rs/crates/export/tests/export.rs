@@ -61,7 +61,14 @@ fn check_pdf(bytes: &[u8], pages: usize, dir: &Path) -> String {
     let f = dir.join("check.pdf");
     std::fs::write(&f, bytes).unwrap();
     // chữ lấy ra được (lớp chữ vô hình)
-    let out = std::process::Command::new("pdftotext").args(["-enc", "UTF-8"]).arg(&f).arg("-").output();
+    let mut out = std::process::Command::new("pdftotext").args(["-enc", "UTF-8"]).arg(&f).arg("-").output();
+    #[cfg(windows)]
+    if out.is_err() {
+        let git_pdf = std::path::Path::new(r"C:\Program Files\Git\mingw64\bin\pdftotext.exe");
+        if git_pdf.is_file() {
+            out = std::process::Command::new(git_pdf).args(["-enc", "UTF-8"]).arg(&f).arg("-").output();
+        }
+    }
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
