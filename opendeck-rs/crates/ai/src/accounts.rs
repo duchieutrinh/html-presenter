@@ -19,19 +19,26 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub struct Provider {
     pub id: &'static str,
     pub label: &'static str,
-    /// tên lệnh CLI (Gemini: không có)
+    /// tên lệnh CLI (REST API: không có)
     pub bin: Option<&'static str>,
     /// lệnh cài (npm)
     pub install: Option<&'static str>,
-    /// chỉ dùng khoá API
+    /// chỉ dùng REST API (không cần CLI)
     pub key_only: bool,
+    /// bắt buộc khoá API (false cho Ollama / LM Studio cục bộ)
+    pub needs_key: bool,
     pub key_url: Option<&'static str>,
+    pub default_base_url: Option<&'static str>,
+    pub default_model: Option<&'static str>,
 }
 
 pub const PROVIDERS: &[Provider] = &[
-    Provider { id: "claude", label: "Claude", bin: Some("claude"), install: Some("npm install -g @anthropic-ai/claude-code"), key_only: false, key_url: None },
-    Provider { id: "codex", label: "ChatGPT", bin: Some("codex"), install: Some("npm install -g @openai/codex"), key_only: false, key_url: None },
-    Provider { id: "gemini", label: "Gemini", bin: None, install: None, key_only: true, key_url: Some("https://aistudio.google.com/apikey") },
+    Provider { id: "claude", label: "Claude", bin: Some("claude"), install: Some("npm install -g @anthropic-ai/claude-code"), key_only: false, needs_key: false, key_url: None, default_base_url: None, default_model: None },
+    Provider { id: "codex", label: "ChatGPT", bin: Some("codex"), install: Some("npm install -g @openai/codex"), key_only: false, needs_key: false, key_url: None, default_base_url: None, default_model: None },
+    Provider { id: "gemini", label: "Gemini", bin: None, install: None, key_only: true, needs_key: true, key_url: Some("https://aistudio.google.com/apikey"), default_base_url: None, default_model: Some(crate::gemini::MODEL) },
+    Provider { id: "openai", label: "OpenAI / API tương thích", bin: None, install: None, key_only: true, needs_key: true, key_url: Some("https://platform.openai.com/api-keys"), default_base_url: Some(crate::api::DEFAULT_OPENAI_BASE), default_model: Some(crate::api::DEFAULT_OPENAI_MODEL) },
+    Provider { id: "ollama", label: "Ollama / LM Studio", bin: None, install: None, key_only: true, needs_key: false, key_url: Some("https://ollama.com/download"), default_base_url: Some(crate::api::DEFAULT_OLLAMA_BASE), default_model: Some(crate::api::DEFAULT_OLLAMA_MODEL) },
+    Provider { id: "anthropic", label: "Claude API", bin: None, install: None, key_only: true, needs_key: true, key_url: Some("https://console.anthropic.com/settings/keys"), default_base_url: Some(crate::api::DEFAULT_ANTHROPIC_BASE), default_model: Some(crate::api::DEFAULT_ANTHROPIC_MODEL) },
 ];
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
@@ -156,6 +163,8 @@ pub struct Account {
     pub model: Option<String>,
     #[serde(default, rename = "apiKey", skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    #[serde(default, rename = "baseUrl", skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     /// tài khoản có sẵn của máy (không lưu)
     #[serde(skip)]
     pub builtin: bool,
@@ -197,6 +206,12 @@ pub struct AccountView {
     pub model: String,
     pub has_key: bool,
     pub key_only: bool,
+    pub needs_key: bool,
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_url: Option<String>,
     pub removable: bool,
@@ -291,6 +306,9 @@ fn pick(s: Option<&Account>, b: &mut Account) {
         if s.api_key.as_ref().is_some_and(|m| !m.is_empty()) {
             b.api_key = s.api_key.clone();
         }
+        if s.base_url.as_ref().is_some_and(|m| !m.is_empty()) {
+            b.base_url = s.base_url.clone();
+        }
     }
 }
 
@@ -336,6 +354,9 @@ impl Accounts {
         }
         list.push(acc("codex", "codex", "ChatGPT (máy này)".into(), None));
         list.push(acc("gemini", "gemini", "Gemini".into(), None));
+        list.push(acc("openai", "openai", "OpenAI / API tương thích".into(), None));
+        list.push(acc("ollama", "ollama", "Ollama / LM Studio (Offline)".into(), None));
+        list.push(acc("anthropic", "anthropic", "Claude API".into(), None));
         list
     }
 
@@ -380,17 +401,18 @@ impl Accounts {
         Ok(id)
     }
 
-    /// p: { label?, model?, apiKey? } — chuỗi rỗng = bỏ (trừ tên).
+    /// p: { label?, model?, apiKey?, baseUrl? } — chuỗi rỗng = bỏ (trừ tên).
     pub fn update(&self, id: &str, p: &Map<String, Value>) -> Result<(), String> {
         let mut all = self.list();
         let a = all.iter_mut().find(|x| x.id == id).ok_or("Không có tài khoản này")?;
-        for k in ["label", "model", "apiKey"] {
+        for k in ["label", "model", "apiKey", "baseUrl"] {
             if let Some(v) = p.get(k) {
                 let v = crate::util::js_or_empty(Some(v)).trim().to_string();
                 match (k, v.is_empty()) {
                     ("label", false) => a.label = v,
                     ("label", true) => {}
                     ("model", e) => a.model = (!e).then_some(v),
+                    ("baseUrl", e) => a.base_url = (!e).then(|| v.trim_end_matches('/').to_string()),
                     (_, e) => a.api_key = (!e).then_some(v),
                 }
             }
@@ -441,6 +463,19 @@ impl Accounts {
     pub async fn status(&self, a: &Account) -> Status {
         let p = a.provider();
         if p.key_only {
+            if p.id == "ollama" {
+                let configured = a.base_url.is_some() || a.model.is_some() || a.api_key.is_some();
+                let base = a.base_url.as_deref().unwrap_or(crate::api::DEFAULT_OLLAMA_BASE);
+                return if configured {
+                    Status::new(true, &format!("Cục bộ · {base}"))
+                } else {
+                    Status::new(false, "Chưa cấu hình (miễn phí, chạy offline)")
+                };
+            }
+            if p.id == "openai" && a.base_url.as_deref().is_some_and(crate::api::is_local_url) && a.api_key.is_none() {
+                let base = a.base_url.as_deref().unwrap_or("");
+                return Status::new(true, &format!("Cục bộ · {base}"));
+            }
             return if a.api_key.is_some() { Status::new(true, "Khoá API") } else { Status::new(false, "Chưa có khoá API") };
         }
         let Some(bin) = self.bin(p.id) else {
@@ -474,6 +509,10 @@ impl Accounts {
                 model: a.model.clone().unwrap_or_default(),
                 has_key: a.api_key.is_some(),
                 key_only: p.key_only,
+                needs_key: p.needs_key,
+                base_url: a.base_url.clone().unwrap_or_default(),
+                default_base_url: p.default_base_url.map(str::to_string),
+                default_model: p.default_model.map(str::to_string),
                 key_url: p.key_url.map(str::to_string),
                 removable: a.added,
                 status,
@@ -808,7 +847,7 @@ mod tests {
         std::fs::write(d.path().join(".claude-work/.credentials.json"), "{}").unwrap();
         std::fs::create_dir_all(d.path().join(".claude-trong")).unwrap(); // chưa đăng nhập: không hiện
         let ids: Vec<String> = a.list().into_iter().map(|x| x.id).collect();
-        assert_eq!(ids, vec!["claude", "claude-work", "codex", "gemini"]);
+        assert_eq!(ids, vec!["claude", "claude-work", "codex", "gemini", "openai", "ollama", "anthropic"]);
         let id = a.add("codex", "  Việc  ").unwrap();
         assert!(id.starts_with("codex-") && id.len() == 12, "{id}");
         assert!(a.add("khac", "").unwrap_err().contains("Chưa hỗ trợ"));

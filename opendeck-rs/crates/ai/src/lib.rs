@@ -2,11 +2,13 @@
 //!
 //! - `service::AiService`: lệnh cho giao diện (`api(tên, tham số)` + các hàm cùng tên) và luồng sự kiện.
 //! - `deckops::{DeckOps, Screenshotter}`: app cắm crate `edit` / `capture` vào; `FileDeck`, `NoScreens` là bản mặc định.
-//! - `accounts`, `run`, `gemini`, `mcp`: tài khoản Claude/ChatGPT/Gemini, chạy CLI headless, máy chủ MCP cục bộ.
+//! - `accounts`, `run`, `gemini`, `api`, `mcp`: tài khoản Claude/ChatGPT/Gemini/OpenAI/Ollama/Claude API,
+//!   chạy CLI headless hoặc REST API trực tiếp, máy chủ MCP cục bộ.
 //! - `tools`, `guard`, `context`, `history`, `attach`, `prompt`: công cụ sửa slide, chặn nội dung nguy hiểm,
 //!   ngữ cảnh gửi AI, sổ trò chuyện, file đính kèm, lời dặn hệ thống + khuôn bộ slide.
 
 pub mod accounts;
+pub mod api;
 pub mod ask;
 pub mod attach;
 pub mod context;

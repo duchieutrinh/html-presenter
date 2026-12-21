@@ -110,6 +110,9 @@ impl Prefs {
     }
     pub fn bool(&self, k: &str) -> bool { self.raw.get(k).and_then(Value::as_bool).unwrap_or(false) }
     pub fn set_bool(&mut self, k: &str, v: bool) { self.raw.insert(k.into(), json!(v)); }
+    /// Giao diện màu (5 theme Sáng/Tối: paper, ocean, emerald, midnight, sunset).
+    pub fn ui_theme(&self) -> String { self.raw.get("uiTheme").and_then(Value::as_str).unwrap_or("paper").to_string() }
+    pub fn set_ui_theme(&mut self, id: &str) { self.raw.insert("uiTheme".into(), json!(id)); }
     /// Máy chủ phòng: địa chỉ, token quản trị, phòng đang dùng.
     pub fn relay_url(&self) -> String { self.raw.get("relayUrl").and_then(Value::as_str).unwrap_or("").to_string() }
     pub fn relay_token(&self) -> String { self.raw.get("relayToken").and_then(Value::as_str).unwrap_or("").to_string() }
@@ -141,5 +144,8 @@ mod tests {
         let s = std::fs::read_to_string(&f).unwrap();
         assert!(s.contains("\"lạ\""));
         assert_eq!(Prefs::load(&f).recent().len(), MAX_RECENT);
+        p.set_ui_theme("midnight");
+        p.save(&f).unwrap();
+        assert_eq!(Prefs::load(&f).ui_theme(), "midnight");
     }
 }

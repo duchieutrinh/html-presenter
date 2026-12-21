@@ -21,6 +21,8 @@ pub enum Ac {
     InstallState(String, Result<Value, String>),
     KeyInput(String, String),
     KeySubmit(String),
+    BaseInput(String, String),
+    ApiSave(String),
     CodeInput(String, String),
     CodeSubmit(String),
     Model(String, String),
@@ -54,6 +56,7 @@ pub struct Connect {
     pub models: HashMap<String, Vec<(String, String)>>,
     pub custom: HashSet<String>,
     pub keys: HashMap<String, String>,
+    pub bases: HashMap<String, String>,
     pub codes: HashMap<String, String>,
     pub model_in: HashMap<String, String>,
     pub remove_sure: Option<String>,
@@ -186,6 +189,27 @@ impl App {
                 c.key_open.remove(&id);
                 self.ac_call("updateAccount", vec![id.clone().into(), json!({"apiKey": v})], id, true)
             }
+            Ac::BaseInput(id, v) => { c.bases.insert(id, v); Task::none() }
+            Ac::ApiSave(id) => {
+                let info = self.ai.accounts.iter().find(|a| a["id"].as_str() == Some(id.as_str())).cloned();
+                let provider = info.as_ref().and_then(|a| a["provider"].as_str()).unwrap_or("").to_string();
+                let def_base = info.as_ref().and_then(|a| a["defaultBaseUrl"].as_str()).unwrap_or("").to_string();
+                let key = c.keys.remove(&id).map(|s| s.trim().to_string()).unwrap_or_default();
+                let base_raw = c.bases.remove(&id).map(|s| s.trim().to_string());
+                let model = c.model_in.remove(&id).map(|s| s.trim().to_string()).unwrap_or_default();
+                let mut patch = serde_json::Map::new();
+                if let Some(b) = base_raw {
+                    patch.insert("baseUrl".into(), json!(b));
+                } else if provider == "ollama" && !def_base.is_empty() && info.as_ref().and_then(|a| a["baseUrl"].as_str()).unwrap_or("").is_empty() {
+                    patch.insert("baseUrl".into(), json!(def_base));
+                }
+                if !key.is_empty() { patch.insert("apiKey".into(), json!(key)); }
+                if !model.is_empty() { patch.insert("model".into(), json!(model)); }
+                if patch.is_empty() { return Task::none() }
+                c.key_open.remove(&id);
+                c.models.remove(&id);
+                self.ac_call("updateAccount", vec![id.clone().into(), Value::Object(patch)], id, true)
+            }
             Ac::CodeInput(id, v) => { c.codes.insert(id, v); Task::none() }
             Ac::CodeSubmit(id) => {
                 let v = c.codes.remove(&id).map(|s| s.trim().to_string()).unwrap_or_default();
@@ -217,7 +241,15 @@ impl App {
                 let svc = self.ai.svc.clone();
                 Task::perform(async move { svc.api("addAccount", vec![p.into(), name.into()]).await.map_err(|e| e.to_string()) }, |r| Msg::Ac(Ac::Done(String::new(), false, r)))
             }
-            Ac::NoKey(id) => self.ac_call("updateAccount", vec![id.clone().into(), json!({"apiKey": ""})], id, false),
+            Ac::NoKey(id) => {
+                let patch = if self.ai.accounts.iter().any(|a| a["id"].as_str() == Some(id.as_str()) && a["provider"].as_str() == Some("ollama")) {
+                    json!({"apiKey": "", "baseUrl": "", "model": ""})
+                } else {
+                    json!({"apiKey": ""})
+                };
+                c.models.remove(&id);
+                self.ac_call("updateAccount", vec![id.clone().into(), patch], id, false)
+            }
             Ac::Done(id, connected, r) => {
                 match r {
                     Ok(v) => {
