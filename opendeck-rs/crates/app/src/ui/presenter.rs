@@ -11,16 +11,21 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use present::{Cmd, Draw, Screen, TimerTone};
 use std::time::Instant;
 
-fn tip<'a>(e: impl Into<Element<'a, Msg>>, t: &'a str) -> Element<'a, Msg> {
-    tooltip(e, container(text(t).size(12).color(P_TXT)).padding([4, 8]).style(panel(P_POP, 6.0, Some(P_LINE2))), tooltip::Position::Top).into()
+/// Tooltip đặt phía dưới để không bị webview slide (Slot::Cur) hay mép trên cửa sổ che khuất.
+fn tip<'a>(e: impl Into<Element<'a, Msg>>, t: &'a str, pad: f32, gap: f32, vpad: u16) -> Element<'a, Msg> {
+    tooltip(e, container(text(t).size(12).color(P_TXT)).padding([vpad, 8]).style(panel(P_POP, 6.0, Some(P_LINE2))), tooltip::Position::Bottom)
+        .padding(pad)
+        .gap(gap)
+        .into()
 }
 
 fn ib<'a>(src: &'static str, t: &'a str, m: Msg) -> Element<'a, Msg> {
-    tip(button(icon(src, 18.0, P_MUT)).padding([6, 7]).style(p_ib).on_press(m), t)
+    // Thanh trên (52px) cách Slot::Cur 18px → chừa khoảng gọn để tooltip không chạm webview bên dưới
+    tip(button(icon(src, 18.0, P_MUT)).padding([6, 7]).style(p_ib).on_press(m), t, 0.0, 2.0, 3)
 }
 
 fn tool<'a>(src: &'static str, t: &'a str, on: bool, m: Msg) -> Element<'a, Msg> {
-    tip(button(container(icon(src, 18.0, if on { Color::WHITE } else { rgb(0xcfcfcf) })).center(Length::Fill)).width(38).height(34).padding(0).style(p_tool(on)).on_press(m), t)
+    tip(button(container(icon(src, 18.0, if on { Color::WHITE } else { rgb(0xcfcfcf) })).center(Length::Fill)).width(38).height(34).padding(0).style(p_tool(on)).on_press(m), t, 4.0, 4.0, 4)
 }
 
 fn tb<'a>(src: &'static str, label: &'a str, on: bool, m: Msg) -> Element<'a, Msg> {
@@ -72,7 +77,7 @@ fn dots(s: &present::Show) -> Element<'_, Msg> {
     for (hex, c, name) in [("#ff3b30", rgb(0xff3b30), "Đỏ"), ("#ffcc00", rgb(0xffcc00), "Vàng"), ("#34c759", rgb(0x34c759), "Xanh lá")] {
         let on = s.draw_color == hex;
         r = r.push(tip(button(Space::new().width(16).height(16)).padding(0).on_press(Msg::DrawColor(hex.into()))
-            .style(move |_, _| button::Style { background: Some(c.into()), border: iced::Border { color: if on { Color::WHITE } else { Color::TRANSPARENT }, width: 2.0, radius: 9.0.into() }, ..Default::default() }), name));
+            .style(move |_, _| button::Style { background: Some(c.into()), border: iced::Border { color: if on { Color::WHITE } else { Color::TRANSPARENT }, width: 2.0, radius: 9.0.into() }, ..Default::default() }), name, 4.0, 4.0, 4));
     }
     r.into()
 }

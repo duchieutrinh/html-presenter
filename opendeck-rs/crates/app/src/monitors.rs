@@ -1,5 +1,5 @@
 //! Danh sách màn hình (để đưa cửa sổ chiếu sang màn phụ). Iced chưa liệt kê được màn hình,
-//! nên trên Linux hỏi GDK; nơi khác tạm coi như một màn.
+//! nên trên Linux hỏi GDK, trên Windows hỏi Win32; nơi khác tạm coi như một màn.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Monitor { pub x: i32, pub y: i32, pub w: i32, pub h: i32, pub primary: bool }
@@ -15,8 +15,65 @@ pub fn list() -> Vec<Monitor> {
     }).collect()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+pub fn list() -> Vec<Monitor> {
+    use std::mem::size_of;
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    const MONITORINFOF_PRIMARY: u32 = 1;
+
+    unsafe extern "system" fn cb(hmon: HMONITOR, _hdc: HDC, _rect: *mut RECT, data: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(data as *mut Vec<Monitor>) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(hmon, &mut info) } != 0 {
+            let r = info.rcMonitor;
+            out.push(Monitor {
+                x: r.left,
+                y: r.top,
+                w: r.right - r.left,
+                h: r.bottom - r.top,
+                primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            });
+        }
+        1
+    }
+
+    let mut out: Vec<Monitor> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(cb),
+            &mut out as *mut Vec<Monitor> as LPARAM,
+        );
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn list() -> Vec<Monitor> { vec![] }
+
+/// Hệ số phóng DPI của màn hình chính (Windows: EnumDisplayMonitors trả px vật lý còn iced/winit
+/// nhận px logic; nơi khác trả 1.0 vì toạ độ đã là logic).
+#[cfg(target_os = "windows")]
+pub fn primary_scale() -> f32 {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        if !hmon.is_null() && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx > 0 {
+            return (dx as f32 / 96.0).max(0.5);
+        }
+    }
+    1.0
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn primary_scale() -> f32 { 1.0 }
 
 impl Monitor {
     /// Mã màn hình lưu trong prefs: "x,y" (ổn định khi cắm lại cùng chỗ).

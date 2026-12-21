@@ -133,6 +133,8 @@ async fn run_cli(bin: &Path, args: &[&str], env: &Env) -> (i32, String) {
     };
     let mut c = tokio::process::Command::new(cmd);
     c.args(argv).env_clear().envs(envv).stdin(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     match tokio::time::timeout(Duration::from_secs(20), c.output()).await {
         Ok(Ok(o)) => (if o.status.success() { 0 } else { 1 }, format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
         Ok(Err(e)) => (1, e.to_string()),
@@ -532,6 +534,8 @@ impl Accounts {
             c
         };
         cmd.env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let installs = self.installs.clone();
         let key = provider_id.to_string();
         let set = move |f: &dyn Fn(&mut InstallState)| {
@@ -632,6 +636,8 @@ impl Accounts {
         let state = Arc::new(Mutex::new(LoginState { running: true, ..Default::default() }));
         let mut c = tokio::process::Command::new(cmd);
         c.args(argv).env_clear().envs(envv).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let kill = tokio_util::sync::CancellationToken::new();
         let stdin = Arc::new(tokio::sync::Mutex::new(None));
         self.logins.lock().unwrap().insert(id.into(), Login { state: state.clone(), stdin: stdin.clone(), kill: kill.clone() });
@@ -759,10 +765,12 @@ mod tests {
         std::fs::write(&f, "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n)\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n").unwrap();
         if find_bin("node").is_some() {
             let (_, args, _) = launch(&f, vec!["exec".into()], Env::new()).unwrap();
-            assert_eq!(args, vec![d.path().join("node_modules/@openai/codex/bin/codex.js").to_string_lossy().into_owned(), "exec".into()]);
+            let expected = d.path().join("node_modules").join("@openai").join("codex").join("bin").join("codex.js");
+            assert_eq!(args, vec![expected.to_string_lossy().into_owned(), "exec".into()]);
         }
         std::fs::write(&f, "@ECHO off\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n").unwrap();
-        assert_eq!(launch(&f, vec!["-p".into()], Env::new()).unwrap().0, d.path().join("node_modules/@anthropic-ai/claude-code/bin/claude.exe"));
+        let expected_exe = d.path().join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe");
+        assert_eq!(launch(&f, vec!["-p".into()], Env::new()).unwrap().0, expected_exe);
         std::fs::write(&f, "@ECHO off\r\n").unwrap();
         assert!(launch(&f, vec![], Env::new()).unwrap_err().contains("Không chạy được codex.cmd"));
     }

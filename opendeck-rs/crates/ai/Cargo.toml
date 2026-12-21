@@ -24,8 +24,10 @@ rand = "0.8"
 base64 = "0.22"
 unicode-normalization = "0.1"
 tokio-util = "0.7"
-libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

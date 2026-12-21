@@ -1,0 +1,109 @@
+name: OpenDeck (Rust)
+
+on:
+  push:
+    branches: [rust-rewrite, opendeck-dev]
+    paths:
+      - 'opendeck-rs/**'
+      - '.github/workflows/opendeck-rs.yml'
+  pull_request:
+    branches: [rust-rewrite]
+    paths:
+      - 'opendeck-rs/**'
+      - '.github/workflows/opendeck-rs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  WASM_BINDGEN_VERSION: '0.2.130'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux
+            wb_target: x86_64-unknown-linux-musl
+            bin_ext: ''
+          - os: windows-latest
+            name: windows
+            wb_target: x86_64-pc-windows-msvc
+            bin_ext: '.exe'
+          - os: macos-latest
+            name: macos-arm64
+            wb_target: aarch64-apple-darwin
+            bin_ext: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: opendeck-rs
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cài thư viện hệ thống (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config poppler-utils
+
+      - name: Cài poppler (macOS)
+        if: runner.os == 'macOS'
+        run: brew install poppler
+
+      - name: Cài Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: opendeck-rs
+
+      - name: Cài wasm-bindgen-cli đúng phiên bản Cargo.lock
+        shell: bash
+        run: |
+          if command -v wasm-bindgen >/dev/null 2>&1 && wasm-bindgen --version | grep -q "$WASM_BINDGEN_VERSION"; then
+            exit 0
+          fi
+          tmp="$(mktemp -d)"
+          url="https://github.com/rustwasm/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-${{ matrix.wb_target }}.tar.gz"
+          curl -fsSL "$url" -o "$tmp/wb.tar.gz"
+          tar -xzf "$tmp/wb.tar.gz" -C "$tmp"
+          bin="$(find "$tmp" -type f \( -name wasm-bindgen -o -name wasm-bindgen.exe \) | head -n 1)"
+          install_dir="$HOME/.cargo/bin"
+          mkdir -p "$install_dir"
+          cp "$bin" "$install_dir/"
+          chmod +x "$install_dir/$(basename "$bin")"
+          rm -rf "$tmp"
+          wasm-bindgen --version
+
+      - name: Dựng WASM bridge (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: bash scripts/build-bridge.sh
+
+      - name: Dựng WASM bridge (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\build-bridge.ps1
+
+      - name: Chạy kiểm thử workspace
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Build release (opendeck & opendeck-relay)
+        run: cargo build --release -p opendeck -p relay
+
+      - name: Tải lên binary kiểm thử
+        uses: actions/upload-artifact@v4
+        with:
+          name: opendeck-rs-${{ matrix.name }}
+          path: |
+            opendeck-rs/target/release/opendeck${{ matrix.bin_ext }}
+            opendeck-rs/target/release/opendeck-relay${{ matrix.bin_ext }}
+          if-no-files-found: error

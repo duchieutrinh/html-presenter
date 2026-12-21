@@ -204,6 +204,18 @@ fn deck_msg(kind: &str, step: Option<u32>) -> JsValue {
     o.into()
 }
 
+/// Gốc URL của webview: `deck://localhost/` (Linux/macOS) hoặc `http://deck.localhost/` (WebView2 trên Windows).
+fn deck_base() -> String {
+    let l = win().location();
+    let proto = l.protocol().unwrap_or_default();
+    let host = l.host().unwrap_or_default();
+    if proto.is_empty() || host.is_empty() {
+        "deck://localhost/".into()
+    } else {
+        format!("{proto}//{host}/")
+    }
+}
+
 impl Stage {
     fn el(&self, i: usize) -> HtmlIFrameElement { self.frames[i].el.clone().unwrap() }
     fn back(&self) -> usize { 1 - self.front }
@@ -212,7 +224,7 @@ impl Stage {
         let f = &mut self.frames[i];
         f.file = Some(file.to_string());
         f.ready = false; f.frozen = false; f.steps = 0; f.gen += 1;
-        let url = format!("deck://localhost/{}{}", encode_path(file), if self.o.final_state { "?final" } else { "" });
+        let url = format!("{}{}{}", deck_base(), encode_path(file), if self.o.final_state { "?final" } else { "" });
         nav(&self.el(i), &url);
     }
 
