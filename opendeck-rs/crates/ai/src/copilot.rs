@@ -28,6 +28,7 @@ Nhiệm vụ:
 3. CHỈ dựa vào danh sách ghi chú diễn giả (`notes`) và tiêu đề slide được cung cấp. TUYỆT ĐỐI KHÔNG bịa số liệu, cam kết hay sự kiện không có trong ghi chú.
 4. Nếu ghi chú không có thông tin cho nhóm câu hỏi đó: đặt `"fromNotes": false`, `"relatedSlide": null`, và gợi ý cách trả lời thận trọng hoặc hẹn phản hồi sau.
 5. Nếu ghi chú có thông tin: đặt `"fromNotes": true`, `"relatedSlide": <số_slide_1_indexed>`, và `"confidence": "high" | "medium"`.
+6. Nếu câu hỏi có kèm ngữ cảnh `đang xem slide N`, hãy ưu tiên giải thích các đại từ mơ hồ ("slide này", "con số này", "bước trên"…) theo đúng tiêu đề và ghi chú của slide N.
 
 CHỈ trả về JSON hợp lệ (không giải thích ngoài JSON):
 {"clusters":[{"topic":"Tên chủ đề ngắn","questionIds":["q1"],"representative":"Câu hỏi đại diện súc tích","suggestedAnswer":"Câu trả lời ngắn dựa trên ghi chú","relatedSlide":2,"fromNotes":true,"confidence":"high"}]}"##;
@@ -39,6 +40,9 @@ pub struct QaInput {
     pub id: String,
     pub author: String,
     pub text: String,
+    /// Số slide (1-indexed) người hỏi đang xem lúc gửi câu hỏi (ngữ cảnh nội bộ cho AI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<usize>,
 }
 
 /// Ghi chú + tiêu đề của 1 slide (1-indexed).
@@ -94,7 +98,11 @@ pub fn build_copilot_prompt(qa: &[QaInput], notes: &[SlideNote]) -> (String, Str
     for q in &qa[slice_start..] {
         let who = if q.author.trim().is_empty() { "Ẩn danh" } else { q.author.trim() };
         let body = clip_chars(&q.text, MAX_QUESTION_CHARS).replace('\n', " ");
-        user.push_str(&format!("- [{}] ({who}): {body}\n", q.id));
+        let ctx = match q.slide {
+            Some(n) if n >= 1 => format!(" · đang xem slide {n}"),
+            _ => String::new(),
+        };
+        user.push_str(&format!("- [{}] ({who}{ctx}): {body}\n", q.id));
     }
 
     user.push_str("\nGHI CHÚ DIỄN GIẢ & TIÊU ĐỀ SLIDE:\n");
@@ -345,8 +353,8 @@ mod tests {
     #[test]
     fn build_copilot_prompt_gon_va_bo_qua_note_rong() {
         let qa = vec![
-            QaInput { id: "q1".into(), author: "Lan".into(), text: "Giá gói doanh nghiệp bao nhiêu?".into() },
-            QaInput { id: "q2".into(), author: "".into(), text: "Pricing for enterprise?".into() },
+            QaInput { id: "q1".into(), author: "Lan".into(), text: "Giá gói doanh nghiệp bao nhiêu?".into(), slide: Some(3) },
+            QaInput { id: "q2".into(), author: "".into(), text: "Pricing for enterprise?".into(), slide: None },
         ];
         let notes = vec![
             SlideNote { slide: 1, title: "".into(), notes: "   ".into() },
@@ -354,7 +362,7 @@ mod tests {
         ];
         let (sys, user, est) = build_copilot_prompt(&qa, &notes);
         assert!(sys.contains("fromNotes"));
-        assert!(user.contains("[q1] (Lan):"));
+        assert!(user.contains("[q1] (Lan · đang xem slide 3):"));
         assert!(user.contains("[q2] (Ẩn danh):"));
         assert!(!user.contains("# S1"));
         assert!(user.contains("# S3 Bảng giá"));
@@ -364,9 +372,9 @@ mod tests {
     #[test]
     fn parse_copilot_json_loc_id_va_gioi_han_slide() {
         let qa = vec![
-            QaInput { id: "q1".into(), author: "A".into(), text: "Hỏi giá".into() },
-            QaInput { id: "q2".into(), author: "B".into(), text: "Hỏi giá?".into() },
-            QaInput { id: "q3".into(), author: "C".into(), text: "Có hỗ trợ offline không?".into() },
+            QaInput { id: "q1".into(), author: "A".into(), text: "Hỏi giá".into(), slide: Some(3) },
+            QaInput { id: "q2".into(), author: "B".into(), text: "Hỏi giá?".into(), slide: Some(3) },
+            QaInput { id: "q3".into(), author: "C".into(), text: "Có hỗ trợ offline không?".into(), slide: None },
         ];
         let raw = r##"```json
 {"clusters":[
@@ -425,8 +433,8 @@ mod tests {
             ..Default::default()
         };
         let qa = vec![
-            QaInput { id: "q1".into(), author: "Lan".into(), text: "Dữ liệu có gửi lên mây không?".into() },
-            QaInput { id: "q2".into(), author: "Minh".into(), text: "Privacy & local storage?".into() },
+            QaInput { id: "q1".into(), author: "Lan".into(), text: "Dữ liệu có gửi lên mây không?".into(), slide: Some(2) },
+            QaInput { id: "q2".into(), author: "Minh".into(), text: "Privacy & local storage?".into(), slide: Some(2) },
         ];
         let notes = vec![SlideNote { slide: 2, title: "Bảo mật".into(), notes: "Chạy hoàn toàn cục bộ, offline.".into() }];
         let res = run_copilot(&acc, "Mock (gpt-4.1-mini)", "Mini", None, Default::default(), dir.path(), None, "http://127.0.0.1:1/mcp", "tok", &qa, &notes, true, CancellationToken::new())

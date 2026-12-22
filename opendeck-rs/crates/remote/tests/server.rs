@@ -210,6 +210,56 @@ async fn questions_reactions_and_cap() {
 }
 
 #[tokio::test]
+async fn empty_deck_id_fallback_and_backstage_qa_slide() {
+    let mut t = setup().await;
+    let k = t.code();
+    let tok = t.tok();
+    // Mô phỏng caller truyền RemoteDeck.id rỗng: vẫn phải phát id="deck" và phục vụ slide 200 OK (không 403)
+    t.srv.set_deck(Some(RemoteDeck {
+        id: String::new(),
+        title: "Không ID".into(),
+        size: (1920, 1080),
+        root: t._dir.path().to_path_buf(),
+        slides: vec![
+            RemoteSlide { file: "slides/01.html".into(), title: "S1".into(), notes: String::new() },
+            RemoteSlide { file: "slides/02.html".into(), title: "S2".into(), notes: String::new() },
+            RemoteSlide { file: "slides/03.html".into(), title: "S3".into(), notes: String::new() },
+        ],
+    }));
+    t.srv.broadcast(&Snapshot { index: 1, max_reached: 1, showing: true, ..Default::default() });
+    let (_, raw_aud) = t.get(&format!("/watch/state?k={k}")).await;
+    let aud: Value = serde_json::from_str(&raw_aud).unwrap();
+    let did = aud["deck"]["id"].as_str().unwrap();
+    assert!(!did.is_empty());
+    let (code, body) = t.get(&format!("/watch/{k}/deck/{did}/slides/01.html")).await;
+    assert_eq!(code, 200, "unexpected body: {body}");
+
+    // Gửi câu hỏi kèm slide = 99 khi max_reached = 1 (slide 2) → phải ép xuống tối đa slide 2
+    let (s, _) = t.post(&format!("/watch/qa?k={k}"), json!({ "author": "Minh", "text": "Số liệu này ở đâu?", "slide": 99 }), "10.0.0.5").await;
+    assert_eq!(s, 200);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let qid = match t.next_event() {
+        Some(RemoteEvent::Question(q)) => {
+            assert_eq!(q.slide, Some(2));
+            q.id
+        }
+        e => panic!("{e:?}"),
+    };
+    // Chiếu lên màn: khán giả KHÔNG được thấy trường slide, diễn giả PHẢI thấy slide = 2
+    t.audience.lock().unwrap().qa_spotlight(&qid);
+    t.srv.broadcast(&Snapshot { index: 1, max_reached: 1, showing: true, ..Default::default() });
+    let (_, raw_aud2) = t.get(&format!("/watch/state?k={k}")).await;
+    let aud2: Value = serde_json::from_str(&raw_aud2).unwrap();
+    assert_eq!(aud2["state"]["qaList"][0]["text"], "Số liệu này ở đâu?");
+    assert!(aud2["state"]["qaList"][0].get("slide").is_none());
+
+    let (_, raw_pres) = t.get(&format!("/state?t={tok}")).await;
+    let pres: Value = serde_json::from_str(&raw_pres).unwrap();
+    assert_eq!(pres["state"]["qaList"][0]["slide"], 2);
+    t.srv.stop().await;
+}
+
+#[tokio::test]
 async fn one_vote_per_voter() {
     let mut t = setup().await;
     let vote = format!("/watch/vote?k={}", t.code());

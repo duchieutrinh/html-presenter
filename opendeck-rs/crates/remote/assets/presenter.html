@@ -169,7 +169,7 @@
 
     $('qaList').innerHTML = qa.length ? qa.map(q =>
       '<div class="qi' + (q.answered ? ' ans' : '') + (q.spotlight ? ' spot' : '') + '" data-id="' + esc(q.id) + '">'
-      + '<div class="qmeta"><span>' + esc(q.author || (en ? 'Anonymous' : 'Ẩn danh')) + '</span><span>' + (q.answered ? '✓' : '') + '</span></div>'
+      + '<div class="qmeta"><span>' + esc(q.author || (en ? 'Anonymous' : 'Ẩn danh')) + (q.slide ? (' · Slide ' + esc(q.slide)) : '') + '</span><span>' + (q.answered ? '✓' : '') + '</span></div>'
       + '<div class="qtxt">' + esc(q.text) + '</div>'
       + '<div class="qbtns">'
       + '<button data-qa="spot" class="' + (q.spotlight ? 'on' : '') + '">' + (q.spotlight ? (en ? 'Hide Screen' : 'Bỏ chiếu') : (en ? 'Spotlight' : 'Chiếu lên màn')) + '</button>'

@@ -93,9 +93,19 @@ impl Remote {
     pub fn spotlight(&self) -> Option<remote::Question> { self.qa().into_iter().find(|q| q.spotlight) }
 }
 
+fn stable_deck_id(root: &Path) -> String {
+    // FNV-1a 64-bit: ổn định qua các lần khởi động, chỉ chứa [0-9a-f] nên luôn an toàn cho URL /watch/<k>/deck/<id>/…
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in root.to_string_lossy().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("d{:012x}", h & 0xffff_ffff_ffff)
+}
+
 pub fn remote_deck(d: &deck::Deck) -> RemoteDeck {
     RemoteDeck {
-        id: String::new(), title: d.title.clone(), size: d.size, root: d.root.clone(),
+        id: stable_deck_id(&d.root), title: d.title.clone(), size: d.size, root: d.root.clone(),
         slides: d.slides.iter().map(|s| RemoteSlide { file: s.file.clone(), title: s.title.clone(), notes: s.notes.clone() }).collect(),
     }
 }
@@ -134,5 +144,10 @@ mod tests {
         b.timer.started_at = 0;
         b.index = 3;
         assert!(!same(&a, &b));
+        let id1 = stable_deck_id(Path::new("E:/slides/a"));
+        let id2 = stable_deck_id(Path::new("E:/slides/b"));
+        assert!(!id1.is_empty() && id1 == stable_deck_id(Path::new("E:/slides/a")));
+        assert_ne!(id1, id2);
+        assert!(id1.bytes().all(|c| c.is_ascii_alphanumeric()));
     }
 }

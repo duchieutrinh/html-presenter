@@ -41,6 +41,9 @@ pub struct Question {
     pub at: i64,
     pub answered: bool,
     pub spotlight: bool,
+    /// Số slide (1-indexed) khán giả đang xem lúc gửi câu hỏi (CHỈ dùng nội bộ cho diễn giả & AI, không lộ ra màn khán giả).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -160,7 +163,20 @@ impl AudienceState {
 
     /// Câu hỏi mới lên đầu; giữ tối đa [`QA_MAX`] câu.
     pub fn submit_question(&mut self, author: &str, text: &str) -> Question {
-        let q = Question { id: rand_hex(4), author: author.into(), text: text.into(), at: now_ms(), answered: false, spotlight: false };
+        self.submit_question_at(author, text, None)
+    }
+
+    /// Như [`submit_question`] nhưng kèm `slide` (1-indexed) khán giả đang xem lúc đặt câu hỏi (chỉ lưu nội bộ cho diễn giả/AI).
+    pub fn submit_question_at(&mut self, author: &str, text: &str, slide: Option<usize>) -> Question {
+        let q = Question {
+            id: rand_hex(4),
+            author: author.into(),
+            text: text.into(),
+            at: now_ms(),
+            answered: false,
+            spotlight: false,
+            slide: slide.filter(|&n| n >= 1),
+        };
         self.qa_list.insert(0, q.clone());
         self.qa_list.truncate(QA_MAX);
         q

@@ -658,8 +658,23 @@ async fn handle(
             if text_.is_empty() {
                 return json_plain(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "Nội dung câu hỏi trống." }));
             }
-            inner.st.lock().unwrap().last_qa.insert(ip, Instant::now());
-            let qn = inner.audience.lock().unwrap().submit_question(&author, &text_);
+            let (max_allowed, total_slides) = {
+                let mut st = inner.st.lock().unwrap();
+                st.last_qa.insert(ip, Instant::now());
+                let mr = st.snapshot.index.max(st.snapshot.max_reached) + 1;
+                let tot = st.deck.as_ref().map(|d| d.slides.len()).unwrap_or(0);
+                (mr, tot)
+            };
+            let asked_slide = j
+                .get("slide")
+                .and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 1.0 && f.fract() == 0.0).map(|f| f as u64)))
+                .map(|n| n as usize)
+                .filter(|&n| n >= 1)
+                .map(|n| {
+                    let cap = if total_slides > 0 { max_allowed.min(total_slides) } else { max_allowed };
+                    n.min(cap.max(1))
+                });
+            let qn = inner.audience.lock().unwrap().submit_question_at(&author, &text_, asked_slide);
             inner.broadcast(None);
             let _ = inner.events.send(RemoteEvent::Question(qn));
             return json_plain(StatusCode::OK, json!({ "ok": true }));

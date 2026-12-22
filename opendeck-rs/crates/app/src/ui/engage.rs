@@ -195,8 +195,25 @@ pub fn engage_pop(a: &App) -> Column<'_, Msg> {
             let btn = |label: &str, on: bool, m: Msg| button(container(text(label.to_string()).size(11.5)).center_x(Length::Fill)).width(Length::Fill).height(26).padding(0).on_press(m)
                 .style(move |_, _| button::Style { background: Some(if on { BLUE } else { rgb(0x292929) }.into()), text_color: P_TXT,
                     border: iced::Border { color: if on { BLUE } else { P_LINE2 }, width: 1.0, radius: 6.0.into() }, ..Default::default() });
+            let mut meta = Row::new().spacing(6).align_y(Alignment::Center);
+            meta = meta.push(text(if q.author.is_empty() { "Ẩn danh".to_string() } else { q.author.clone() }).size(11).color(P_MUT));
+            if let Some(sl_num) = q.slide {
+                meta = meta.push(
+                    button(text(format!("Slide {sl_num}")).size(10.5).font(SEMI).color(P_ACC2))
+                        .padding([1, 6])
+                        .on_press(Msg::CopilotJump(sl_num))
+                        .style(|_, s| button::Style {
+                            background: Some(if matches!(s, button::Status::Hovered) { rgb(0x303642) } else { rgb(0x252830) }.into()),
+                            text_color: P_ACC2,
+                            border: iced::Border { color: P_LINE2, width: 1.0, radius: 999.0.into() },
+                            ..Default::default()
+                        }),
+                );
+            }
+            meta = meta.push(Space::new().width(Length::Fill));
+            meta = meta.push(text(hm(q.at)).size(11).color(P_MUT));
             let card = column![
-                row![text(if q.author.is_empty() { "Ẩn danh".to_string() } else { q.author.clone() }).size(11).color(P_MUT), Space::new().width(Length::Fill), text(hm(q.at)).size(11).color(P_MUT)],
+                meta,
                 text(q.text.clone()).size(13).color(P_TXT).line_height(1.4),
                 row![
                     btn(if q.spotlight { "Bỏ chiếu" } else { "Chiếu lên màn" }, q.spotlight, Msg::AudCmd("qaSpotlight".into(), json!(id))),

@@ -1783,7 +1783,7 @@ impl App {
                 };
                 let qa_in: Vec<ai::copilot::QaInput> = picked
                     .into_iter()
-                    .map(|q| ai::copilot::QaInput { id: q.id, author: q.author, text: q.text })
+                    .map(|q| ai::copilot::QaInput { id: q.id, author: q.author, text: q.text, slide: q.slide })
                     .collect();
                 let notes: Vec<ai::copilot::SlideNote> = self
                     .deck
