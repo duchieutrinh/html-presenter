@@ -9,10 +9,10 @@
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, patch};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
@@ -28,9 +28,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+pub mod security;
+pub mod store;
+
+use store::{BlobStore, BusEvent, InMemoryRoomBus, LocalBlobStore, MetadataStore, RoomBus, SkillQuery, SkillRecord, SkillStatus, SqliteMetadataStore};
+
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 const ID_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BODY_LIMIT: usize = 256 * 1024;
+const SKILL_BODY_LIMIT: usize = 8 * 1024 * 1024;
 /// coi là "đang xem" nếu điện thoại gọi trong khoảng này
 const VIEWER_WINDOW_MS: i64 = 45_000;
 
@@ -41,6 +47,9 @@ pub struct Config {
     pub admin_token: String,
     /// gốc công khai, vd `https://relay.example.com`; None thì đoán từ Host / X-Forwarded-*
     pub public: Option<String>,
+    /// `false` (team nội bộ): skill mới có trạng thái `community`.
+    /// `true` (cộng đồng / on-prem): skill mới vào `pending_review` chờ Admin duyệt.
+    pub require_skill_approval: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,16 +79,35 @@ pub struct Relay {
     hosts: Mutex<HashMap<String, Arc<HostConn>>>,
     seen: Mutex<HashMap<String, HashMap<String, i64>>>,
     next: AtomicU64,
+    pub meta: Arc<dyn MetadataStore>,
+    pub blobs: Arc<dyn BlobStore>,
+    pub bus: Arc<dyn RoomBus>,
 }
 
 pub fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
 
 impl Relay {
     pub fn new(cfg: Config) -> Arc<Self> {
+        let _ = std::fs::create_dir_all(&cfg.data_dir);
         let rooms = std::fs::read(cfg.data_dir.join("rooms.json")).ok()
             .and_then(|b| serde_json::from_slice::<Vec<Room>>(&b).ok()).unwrap_or_default()
             .into_iter().map(|r| (r.id.clone(), r)).collect();
-        Arc::new(Relay { cfg, rooms: Mutex::new(rooms), hosts: Default::default(), seen: Default::default(), next: AtomicU64::new(1) })
+        let meta: Arc<dyn MetadataStore> = Arc::new(
+            SqliteMetadataStore::open(&cfg.data_dir.join("hub.db"))
+                .expect("Không khởi tạo được cơ sở dữ liệu Skill Hub SQLite"),
+        );
+        let blobs: Arc<dyn BlobStore> = Arc::new(LocalBlobStore::new(cfg.data_dir.join("blobs")));
+        let bus: Arc<dyn RoomBus> = Arc::new(InMemoryRoomBus::new(128));
+        Arc::new(Relay {
+            cfg,
+            rooms: Mutex::new(rooms),
+            hosts: Default::default(),
+            seen: Default::default(),
+            next: AtomicU64::new(1),
+            meta,
+            blobs,
+            bus,
+        })
     }
 
     fn save(&self) {
@@ -151,6 +179,9 @@ fn ttl(v: &Value) -> Option<Option<i64>> {
 }
 
 pub fn router(r: Arc<Relay>) -> Router {
+    let skills_route = Router::new()
+        .route("/api/skills", get(list_skills).post(upload_skill))
+        .layer(DefaultBodyLimit::max(SKILL_BODY_LIMIT));
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/admin") }))
         .route("/health", get(|| async { "ok" }))
@@ -159,10 +190,207 @@ pub fn router(r: Arc<Relay>) -> Router {
         .route("/api/rooms/{id}", get(get_room).patch(patch_room).delete(delete_room))
         .route("/api/rooms/{id}/qr.svg", get(room_qr))
         .route("/api/rooms/{id}/host", get(host_ws))
+        .merge(skills_route)
+        .route("/api/skills/{id}", get(get_skill).delete(delete_skill))
+        .route("/api/skills/{id}/download", get(download_skill))
+        .route("/api/skills/{id}/status", patch(patch_skill_status))
         .route("/j/{id}", get(join))
         .route("/r/{id}", any(proxy_root))
         .route("/r/{id}/{*rest}", any(proxy))
         .with_state(r)
+}
+
+// ───────────────────── Skill Hub API (GĐ 2b) ─────────────────────
+
+#[derive(Debug, Default, Deserialize)]
+struct ListSkillsParams {
+    q: Option<String>,
+    status: Option<String>,
+    group: Option<String>,
+    tenant: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TenantParam {
+    tenant: Option<String>,
+}
+
+fn tenant_of(raw: Option<&str>) -> String {
+    let clean: String = raw.unwrap_or("default").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+    if clean.is_empty() { "default".into() } else { clean.to_ascii_lowercase() }
+}
+
+async fn list_skills(State(r): State<Arc<Relay>>, h: HeaderMap, Query(p): Query<ListSkillsParams>) -> Response {
+    let is_admin = r.is_admin(&h);
+    let status = match p.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => match SkillStatus::parse_strict(s) {
+            Some(st) => {
+                if !is_admin && !st.is_public() {
+                    return err(StatusCode::UNAUTHORIZED, "Cần token quản trị để xem trạng thái này.");
+                }
+                Some(st)
+            }
+            None => return err(StatusCode::BAD_REQUEST, "Trạng thái không hợp lệ."),
+        },
+        None => None,
+    };
+    let q = SkillQuery {
+        tenant_id: tenant_of(p.tenant.as_deref()),
+        search: p.q,
+        group: p.group,
+        status,
+        include_unlisted: is_admin,
+        limit: p.limit.unwrap_or(50),
+    };
+    match r.meta.list_skills(&q) {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn upload_skill(State(r): State<Arc<Relay>>, h: HeaderMap, body: Bytes) -> Response {
+    let ctype = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let (sanitized, author, tenant_id, over_name, over_desc, over_group, over_ver) = if ctype.contains("application/json") {
+        let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+            return err(StatusCode::BAD_REQUEST, "JSON không hợp lệ.");
+        };
+        let author = v.get("author").and_then(Value::as_str).unwrap_or("").trim().chars().take(80).collect::<String>();
+        let tenant_id = tenant_of(v.get("tenantId").or_else(|| v.get("tenant")).and_then(Value::as_str));
+        let over_name = v.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let over_desc = v.get("description").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let over_group = v.get("group").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let over_ver = v.get("version").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+
+        let san = if let Some(b64) = v.get("zipBase64").and_then(Value::as_str) {
+            let Ok(raw) = B64.decode(b64.trim()) else {
+                return err(StatusCode::BAD_REQUEST, "zipBase64 không hợp lệ.");
+            };
+            security::sanitize_and_repack_skill_zip(&raw)
+        } else if let Some(md) = v.get("skillMd").and_then(Value::as_str) {
+            security::pack_single_skill_md(md)
+        } else {
+            return err(StatusCode::BAD_REQUEST, "Cần zipBase64 hoặc skillMd.");
+        };
+        match san {
+            Ok(s) => (s, author, tenant_id, over_name, over_desc, over_group, over_ver),
+            Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+        }
+    } else {
+        let author = h.get("x-skill-author").and_then(|v| v.to_str().ok()).unwrap_or("").trim().chars().take(80).collect::<String>();
+        let tenant_id = tenant_of(h.get("x-tenant-id").and_then(|v| v.to_str().ok()));
+        match security::sanitize_and_repack_skill_zip(&body) {
+            Ok(s) => (s, author, tenant_id, None, None, None, None),
+            Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+        }
+    };
+
+    let id = uuid::Uuid::now_v7().to_string();
+    let now = now_ms();
+    let status = if r.cfg.require_skill_approval {
+        SkillStatus::PendingReview
+    } else {
+        SkillStatus::Community
+    };
+    let blob_key = match r.blobs.put(&tenant_id, &id, &sanitized.clean_zip) {
+        Ok(k) => k,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let rec = SkillRecord {
+        id: id.clone(),
+        tenant_id: tenant_id.clone(),
+        name: over_name.unwrap_or(sanitized.name),
+        description: over_desc.unwrap_or(sanitized.description),
+        group: over_group.unwrap_or(sanitized.group),
+        version: over_ver.unwrap_or(sanitized.version),
+        author,
+        status,
+        risks: sanitized.risks,
+        blob_key: blob_key.clone(),
+        sha256: sanitized.sha256,
+        bytes: sanitized.clean_zip.len(),
+        downloads: 0,
+        created_ms: now,
+        updated_ms: now,
+    };
+    if let Err(e) = r.meta.insert_skill(&rec) {
+        let _ = r.blobs.delete(&blob_key);
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    r.bus.publish(BusEvent::SkillChanged { tenant_id, skill_id: id });
+    (StatusCode::CREATED, Json(rec)).into_response()
+}
+
+async fn get_skill(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>) -> Response {
+    let tenant = tenant_of(t.tenant.as_deref());
+    match r.meta.get_skill(&tenant, &id) {
+        Ok(Some(rec)) if rec.status.is_public() || r.is_admin(&h) => Json(rec).into_response(),
+        Ok(Some(_)) => err(StatusCode::NOT_FOUND, "Kỹ năng chưa được duyệt công khai."),
+        Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy kỹ năng."),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn download_skill(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>) -> Response {
+    let tenant = tenant_of(t.tenant.as_deref());
+    let rec = match r.meta.get_skill(&tenant, &id) {
+        Ok(Some(rec)) if rec.status.is_public() || r.is_admin(&h) => rec,
+        Ok(Some(_)) => return err(StatusCode::NOT_FOUND, "Kỹ năng chưa được duyệt công khai."),
+        Ok(None) => return err(StatusCode::NOT_FOUND, "Không tìm thấy kỹ năng."),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let bytes = match r.blobs.get(&rec.blob_key) {
+        Ok(Some(b)) => b,
+        Ok(None) => return err(StatusCode::NOT_FOUND, "Không thấy gói dữ liệu kỹ năng."),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let _ = r.meta.increment_downloads(&tenant, &id);
+    let fname = format!("{}.skill", security::safe_filename_slug(&rec.name));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{fname}\""))
+        .header("x-skill-sha256", rec.sha256)
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Lỗi tạo phản hồi tải về."))
+}
+
+async fn patch_skill_status(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>, body: Bytes) -> Response {
+    if !r.is_admin(&h) {
+        return err(StatusCode::UNAUTHORIZED, "Cần token quản trị để duyệt kỹ năng.");
+    }
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let Some(st_raw) = v.get("status").and_then(Value::as_str) else {
+        return err(StatusCode::BAD_REQUEST, "Thiếu trường status.");
+    };
+    let Some(status) = SkillStatus::parse_strict(st_raw) else {
+        return err(StatusCode::BAD_REQUEST, "Trạng thái phải là: draft, pending_review, approved, community, rejected.");
+    };
+    let tenant = tenant_of(t.tenant.as_deref());
+    match r.meta.update_skill_status(&tenant, &id, status, now_ms()) {
+        Ok(Some(rec)) => {
+            r.bus.publish(BusEvent::SkillChanged { tenant_id: tenant, skill_id: id });
+            Json(rec).into_response()
+        }
+        Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy kỹ năng."),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn delete_skill(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>) -> Response {
+    if !r.is_admin(&h) {
+        return err(StatusCode::UNAUTHORIZED, "Cần token quản trị để xoá kỹ năng.");
+    }
+    let tenant = tenant_of(t.tenant.as_deref());
+    match r.meta.delete_skill(&tenant, &id) {
+        Ok(Some(rec)) => {
+            let _ = r.blobs.delete(&rec.blob_key);
+            r.bus.publish(BusEvent::SkillChanged { tenant_id: tenant, skill_id: id });
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy kỹ năng."),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 async fn list_rooms(State(r): State<Arc<Relay>>, h: HeaderMap) -> Response {

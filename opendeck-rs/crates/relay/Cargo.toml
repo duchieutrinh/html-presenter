@@ -17,6 +17,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 bytes = "1"
 rand = "0.8"
 base64 = "0.22"
+rusqlite = { version = "0.37", features = ["bundled"] }
+uuid = { version = "1", features = ["v7"] }
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 remote = { path = "../remote" }
 
 [dev-dependencies]
