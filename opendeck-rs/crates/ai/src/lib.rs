@@ -19,6 +19,7 @@ pub mod history;
 pub mod library;
 pub mod mcp;
 pub mod prompt;
+pub mod router;
 pub mod run;
 pub mod sandbox;
 pub mod service;

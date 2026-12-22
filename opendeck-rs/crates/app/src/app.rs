@@ -254,6 +254,8 @@ pub enum Msg {
     AiAccounts(serde_json::Value),
     AiInput(text_editor::Action),
     AiSend,
+    AiConfirmSend,
+    AiCancelSend,
     AiQuick(String),
     Spell(crate::ui::diff_review::SpellMsg),
     Skill(crate::ui::skills::SkillMsg),
@@ -425,7 +427,7 @@ impl App {
     fn file(&self, i: usize) -> Option<String> { self.deck.as_ref().and_then(|d| d.slides.get(i)).map(|s| s.file.clone()) }
 
     /// Có lớp phủ Iced nào che vùng webview (menu, popup, lưới, hoặc đang kéo splitter) không.
-    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.ai.conn.open || self.spell.open || self.skills.open || self.vault.open || self.guide.is_some() || self.drag_split.is_some() }
+    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.ai.conn.open || self.ai.pending_send.is_some() || self.spell.open || self.skills.open || self.vault.open || self.guide.is_some() || self.drag_split.is_some() }
 
     /// Webview mong muốn: (chỗ, cửa sổ, vùng, hiện?, file, tải sẵn, bước, lớp phủ, ô gõ số)
     #[allow(clippy::type_complexity)]
@@ -764,6 +766,7 @@ impl App {
     }
 
     /// Gửi yêu cầu cho trợ lý (ask() của ai.js). `fresh` = tạo bộ slide mới (trang chủ).
+    /// Tích hợp Hybrid Smart Routing & xác nhận khi vượt ngưỡng `aiConfirmThreshold`.
     fn ai_send(&mut self, text: String, fresh: bool) -> Task<Msg> {
         if text.trim().is_empty() && self.ai.files.is_empty() { return Task::none() }
         if self.ai.uploading > 0 { self.toast("Đang tải file lên, chờ một chút"); return Task::none() }
@@ -771,7 +774,34 @@ impl App {
         let any = self.ai.accounts.iter().any(|a| self.ai.conn.usable(a));
         let pending = self.ai.accounts.iter().any(|a| a["status"]["pending"].as_bool().unwrap_or(false));
         if !any && !pending && !self.ai.accounts.is_empty() { return self.update(Msg::Ac(Ac::Open)) }
-        let mut args = serde_json::json!({"text": text.trim(), "accountId": self.ai.account, "files": self.ai.files});
+        let (route, est) = crate::ui::ai::preview_route(self, &text, fresh);
+        let (acc_id, model_override, route_badge, route_reason) = match route {
+            Some(r) => {
+                let badge = r.badge(est.total);
+                (r.account_id, r.model_override, badge, r.reason)
+            }
+            None => (self.ai.account.clone(), None, format!("~{} token", ai::router::format_count(est.total)), "Tài khoản mặc định".into()),
+        };
+        if est.exceeds_threshold {
+            self.ai.pending_send = Some(crate::aictl::PendingSend {
+                text,
+                fresh,
+                account_id: acc_id,
+                model_override,
+                route_badge,
+                route_reason,
+                estimate: est,
+            });
+            return self.sync();
+        }
+        self.ai_send_now(text, fresh, acc_id, model_override)
+    }
+
+    fn ai_send_now(&mut self, text: String, fresh: bool, account_id: String, model_override: Option<String>) -> Task<Msg> {
+        let mut args = serde_json::json!({"text": text.trim(), "accountId": account_id, "files": self.ai.files});
+        if let Some(m) = model_override.filter(|s| !s.is_empty()) {
+            args["model"] = serde_json::json!(m);
+        }
         if !fresh && self.page == Page::Edit && self.ai.auto {
             args["slide"] = serde_json::json!(self.idx);
             if !self.multi_slides.is_empty() {
@@ -1055,6 +1085,7 @@ impl App {
         if self.guide.is_some() {
             return match name { "ArrowRight" => self.update(Msg::Guide(Guide::Go(1))), "ArrowLeft" => self.update(Msg::Guide(Guide::Go(-1))), "Escape" => self.update(Msg::Guide(Guide::Close)), _ => Task::none() };
         }
+        if name == "Escape" && self.ai.pending_send.is_some() { return self.update(Msg::AiCancelSend) }
         if name == "Escape" && self.vault.open { return self.update(Msg::Vault(crate::ui::vault::VaultMsg::Close)) }
         if name == "Escape" && self.skills.open { return self.update(Msg::Skill(crate::ui::skills::SkillMsg::Close)) }
         if name == "Escape" && self.spell.open { return self.update(Msg::Spell(crate::ui::diff_review::SpellMsg::Close)) }
@@ -1422,6 +1453,14 @@ impl App {
                 let t = self.ai.input.text();
                 if self.ai.running && t.trim().is_empty() && self.ai.files.is_empty() { self.ai.svc.stop(); return Task::none() }
                 self.ai_send(t, false)
+            }
+            Msg::AiConfirmSend => {
+                let Some(p) = self.ai.pending_send.take() else { return Task::none() };
+                Task::batch([self.sync(), self.ai_send_now(p.text, p.fresh, p.account_id, p.model_override)])
+            }
+            Msg::AiCancelSend => {
+                self.ai.pending_send = None;
+                self.sync()
             }
             Msg::AiQuick(q) => { self.ai.auto = true; self.ai_send(q, false) }
             Msg::Spell(m) => crate::ui::diff_review::update(self, m),
