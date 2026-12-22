@@ -31,12 +31,13 @@ use tokio::sync::mpsc;
 pub mod security;
 pub mod store;
 
-use store::{BlobStore, BusEvent, InMemoryRoomBus, LocalBlobStore, MetadataStore, RoomBus, SkillQuery, SkillRecord, SkillStatus, SqliteMetadataStore};
+use store::{BlobStore, BusEvent, InMemoryRoomBus, KitQuery, KitRecord, LocalBlobStore, MetadataStore, RoomBus, SkillQuery, SkillRecord, SkillStatus, SqliteMetadataStore};
 
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 const ID_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BODY_LIMIT: usize = 256 * 1024;
 const SKILL_BODY_LIMIT: usize = 8 * 1024 * 1024;
+const KIT_BODY_LIMIT: usize = 32 * 1024 * 1024;
 /// coi là "đang xem" nếu điện thoại gọi trong khoảng này
 const VIEWER_WINDOW_MS: i64 = 45_000;
 
@@ -182,6 +183,9 @@ pub fn router(r: Arc<Relay>) -> Router {
     let skills_route = Router::new()
         .route("/api/skills", get(list_skills).post(upload_skill))
         .layer(DefaultBodyLimit::max(SKILL_BODY_LIMIT));
+    let kits_route = Router::new()
+        .route("/api/kits", get(list_kits).post(upload_kit))
+        .layer(DefaultBodyLimit::max(KIT_BODY_LIMIT));
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/admin") }))
         .route("/health", get(|| async { "ok" }))
@@ -191,9 +195,13 @@ pub fn router(r: Arc<Relay>) -> Router {
         .route("/api/rooms/{id}/qr.svg", get(room_qr))
         .route("/api/rooms/{id}/host", get(host_ws))
         .merge(skills_route)
+        .merge(kits_route)
         .route("/api/skills/{id}", get(get_skill).delete(delete_skill))
         .route("/api/skills/{id}/download", get(download_skill))
         .route("/api/skills/{id}/status", patch(patch_skill_status))
+        .route("/api/kits/{id}", get(get_kit).delete(delete_kit))
+        .route("/api/kits/{id}/download", get(download_kit))
+        .route("/api/kits/{id}/status", patch(patch_kit_status))
         .route("/j/{id}", get(join))
         .route("/r/{id}", any(proxy_root))
         .route("/r/{id}/{*rest}", any(proxy))
@@ -389,6 +397,153 @@ async fn delete_skill(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy kỹ năng."),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+// ───────────────────── Brand Kits API (.odkit, GĐ 3a) ─────────────────────
+
+async fn list_kits(State(r): State<Arc<Relay>>, h: HeaderMap, Query(p): Query<ListSkillsParams>) -> Response {
+    let is_admin = r.is_admin(&h);
+    let status = match p.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => match SkillStatus::parse_strict(s) {
+            Some(st) => {
+                if !is_admin && !st.is_public() {
+                    return err(StatusCode::UNAUTHORIZED, "Cần token quản trị để xem trạng thái này.");
+                }
+                Some(st)
+            }
+            None => return err(StatusCode::BAD_REQUEST, "Trạng thái không hợp lệ."),
+        },
+        None => None,
+    };
+    let q = KitQuery {
+        tenant_id: tenant_of(p.tenant.as_deref()),
+        search: p.q,
+        status,
+        include_unlisted: is_admin,
+        limit: p.limit.unwrap_or(50),
+    };
+    match r.meta.list_kits(&q) {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn upload_kit(State(r): State<Arc<Relay>>, h: HeaderMap, body: Bytes) -> Response {
+    let tenant_id = tenant_of(h.get("x-tenant-id").and_then(|v| v.to_str().ok()));
+    let sanitized = match security::sanitize_and_repack_odkit_zip(&body) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    let id = uuid::Uuid::now_v7().to_string();
+    let now = now_ms();
+    let status = if r.cfg.require_skill_approval {
+        SkillStatus::PendingReview
+    } else {
+        SkillStatus::Community
+    };
+    let blob_key = match r.blobs.put(&tenant_id, &format!("kit-{id}"), &sanitized.clean_zip) {
+        Ok(k) => k,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let rec = KitRecord {
+        id: id.clone(),
+        tenant_id: tenant_id.clone(),
+        name: sanitized.name,
+        description: sanitized.description,
+        author: sanitized.author,
+        version: sanitized.version,
+        colors: sanitized.colors,
+        fonts: sanitized.fonts,
+        skill_count: sanitized.skill_count,
+        vault_count: sanitized.vault_count,
+        style_files: sanitized.style_files,
+        status,
+        risks: sanitized.risks,
+        blob_key: blob_key.clone(),
+        sha256: sanitized.sha256,
+        bytes: sanitized.clean_zip.len(),
+        downloads: 0,
+        created_ms: now,
+        updated_ms: now,
+    };
+    if let Err(e) = r.meta.insert_kit(&rec) {
+        let _ = r.blobs.delete(&blob_key);
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    r.bus.publish(BusEvent::KitChanged { tenant_id, kit_id: id });
+    (StatusCode::CREATED, Json(rec)).into_response()
+}
+
+async fn get_kit(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>) -> Response {
+    let tenant = tenant_of(t.tenant.as_deref());
+    match r.meta.get_kit(&tenant, &id) {
+        Ok(Some(rec)) if rec.status.is_public() || r.is_admin(&h) => Json(rec).into_response(),
+        Ok(Some(_)) => err(StatusCode::NOT_FOUND, "Brand Kit chưa được duyệt công khai."),
+        Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy Brand Kit."),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn download_kit(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>) -> Response {
+    let tenant = tenant_of(t.tenant.as_deref());
+    let rec = match r.meta.get_kit(&tenant, &id) {
+        Ok(Some(rec)) if rec.status.is_public() || r.is_admin(&h) => rec,
+        Ok(Some(_)) => return err(StatusCode::NOT_FOUND, "Brand Kit chưa được duyệt công khai."),
+        Ok(None) => return err(StatusCode::NOT_FOUND, "Không tìm thấy Brand Kit."),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let bytes = match r.blobs.get(&rec.blob_key) {
+        Ok(Some(b)) => b,
+        Ok(None) => return err(StatusCode::NOT_FOUND, "Không thấy gói dữ liệu Brand Kit."),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let _ = r.meta.increment_kit_downloads(&tenant, &id);
+    let fname = format!("{}.odkit", security::safe_filename_slug(&rec.name));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{fname}\""))
+        .header("x-kit-sha256", rec.sha256)
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Lỗi tạo phản hồi tải về."))
+}
+
+async fn patch_kit_status(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>, body: Bytes) -> Response {
+    if !r.is_admin(&h) {
+        return err(StatusCode::UNAUTHORIZED, "Cần token quản trị để duyệt Brand Kit.");
+    }
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let Some(st_raw) = v.get("status").and_then(Value::as_str) else {
+        return err(StatusCode::BAD_REQUEST, "Thiếu trường status.");
+    };
+    let Some(status) = SkillStatus::parse_strict(st_raw) else {
+        return err(StatusCode::BAD_REQUEST, "Trạng thái không hợp lệ.");
+    };
+    let tenant = tenant_of(t.tenant.as_deref());
+    match r.meta.update_kit_status(&tenant, &id, status, now_ms()) {
+        Ok(Some(rec)) => {
+            r.bus.publish(BusEvent::KitChanged { tenant_id: tenant, kit_id: id });
+            Json(rec).into_response()
+        }
+        Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy Brand Kit."),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn delete_kit(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, Query(t): Query<TenantParam>) -> Response {
+    if !r.is_admin(&h) {
+        return err(StatusCode::UNAUTHORIZED, "Cần token quản trị để xoá Brand Kit.");
+    }
+    let tenant = tenant_of(t.tenant.as_deref());
+    match r.meta.delete_kit(&tenant, &id) {
+        Ok(Some(rec)) => {
+            let _ = r.blobs.delete(&rec.blob_key);
+            r.bus.publish(BusEvent::KitChanged { tenant_id: tenant, kit_id: id });
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy Brand Kit."),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
 }

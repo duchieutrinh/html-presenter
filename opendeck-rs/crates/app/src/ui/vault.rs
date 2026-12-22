@@ -17,6 +17,7 @@ pub enum VaultTab {
     #[default]
     Library,
     Suggest,
+    BrandKit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,6 +65,25 @@ pub enum VaultMsg {
     SaveSelectedSuggestions,
     EditSuggestionCode(String),
     DismissAiBanner,
+    // Team Brand Kit (.odkit, GĐ 3a)
+    KitName(String),
+    KitAuthor(String),
+    KitVersion(String),
+    KitDesc(String),
+    KitColors(String),
+    KitFonts(String),
+    KitIncludeVault(bool),
+    KitToggleSkill(String, bool),
+    KitPickStyle,
+    KitStylePicked(Option<PathBuf>),
+    KitClearStyle,
+    KitExport,
+    KitExportTo(Option<PathBuf>),
+    KitImportPick,
+    KitImportLoaded(Option<PathBuf>),
+    KitImportCancel,
+    KitImportInstall,
+    KitRemove(String),
 }
 
 pub struct VaultForm {
@@ -100,6 +120,19 @@ pub struct VaultState {
     pub ai_changed_files: Vec<PathBuf>,
     pub ai_suggestions: Vec<ai::vault_suggest::VaultSuggestion>,
     pub ai_banner_dismissed: bool,
+    // Brand Kit (.odkit, GĐ 3a)
+    pub kit_name: String,
+    pub kit_author: String,
+    pub kit_version: String,
+    pub kit_desc: String,
+    pub kit_colors: String,
+    pub kit_fonts: String,
+    pub kit_include_vault: bool,
+    pub kit_picked_skills: HashSet<String>,
+    pub kit_style_path: Option<PathBuf>,
+    pub kit_pending_bytes: Option<Vec<u8>>,
+    pub kit_pending_preview: Option<ai::brandkit::BrandKitPreview>,
+    pub installed_kits: Vec<ai::brandkit::InstalledBrandKit>,
 }
 
 impl Default for VaultState {
@@ -126,6 +159,18 @@ impl Default for VaultState {
             ai_changed_files: Vec::new(),
             ai_suggestions: Vec::new(),
             ai_banner_dismissed: false,
+            kit_name: String::new(),
+            kit_author: String::new(),
+            kit_version: "1.0.0".into(),
+            kit_desc: String::new(),
+            kit_colors: "#0f172a, #d35230".into(),
+            kit_fonts: "Be Vietnam Pro".into(),
+            kit_include_vault: true,
+            kit_picked_skills: HashSet::new(),
+            kit_style_path: None,
+            kit_pending_bytes: None,
+            kit_pending_preview: None,
+            installed_kits: Vec::new(),
         }
     }
 }
@@ -215,6 +260,7 @@ pub fn update(a: &mut App, msg: VaultMsg) -> iced::Task<Msg> {
             a.vault.status = None;
             a.vault.del_sure = None;
             a.vault.refresh(&a.dirs.data);
+            a.vault.installed_kits = ai::brandkit::list_installed_kits(&a.dirs.data);
             a.sync()
         }
         VaultMsg::OpenSuggest(src) => {
@@ -236,6 +282,10 @@ pub fn update(a: &mut App, msg: VaultMsg) -> iced::Task<Msg> {
             if t == VaultTab::Suggest && a.vault.suggestions.is_empty() {
                 let src = if a.vault.ai_banner_count() > 0 { SuggestSource::AiTurn } else { SuggestSource::CurrentSlide };
                 run_scan(a, src);
+            }
+            if t == VaultTab::BrandKit {
+                a.vault.installed_kits = ai::brandkit::list_installed_kits(&a.dirs.data);
+                a.skills.list = a.ai.svc.library().list();
             }
             iced::Task::none()
         }
@@ -602,6 +652,171 @@ pub fn update(a: &mut App, msg: VaultMsg) -> iced::Task<Msg> {
             a.vault.ai_banner_dismissed = true;
             iced::Task::none()
         }
+        VaultMsg::KitName(s) => { a.vault.kit_name = s; iced::Task::none() }
+        VaultMsg::KitAuthor(s) => { a.vault.kit_author = s; iced::Task::none() }
+        VaultMsg::KitVersion(s) => { a.vault.kit_version = s; iced::Task::none() }
+        VaultMsg::KitDesc(s) => { a.vault.kit_desc = s; iced::Task::none() }
+        VaultMsg::KitColors(s) => { a.vault.kit_colors = s; iced::Task::none() }
+        VaultMsg::KitFonts(s) => { a.vault.kit_fonts = s; iced::Task::none() }
+        VaultMsg::KitIncludeVault(on) => { a.vault.kit_include_vault = on; iced::Task::none() }
+        VaultMsg::KitToggleSkill(id, on) => {
+            if on { a.vault.kit_picked_skills.insert(id); } else { a.vault.kit_picked_skills.remove(&id); }
+            iced::Task::none()
+        }
+        VaultMsg::KitPickStyle => iced::Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Chọn file style (CSS / Markdown / JSON)")
+                    .add_filter("Style text", &["css", "md", "txt", "json"])
+                    .pick_file()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            },
+            |p| Msg::Vault(VaultMsg::KitStylePicked(p)),
+        ),
+        VaultMsg::KitStylePicked(p) => { a.vault.kit_style_path = p; iced::Task::none() }
+        VaultMsg::KitClearStyle => { a.vault.kit_style_path = None; iced::Task::none() }
+        VaultMsg::KitExport => {
+            if a.vault.kit_name.trim().is_empty() {
+                a.vault.error = Some("Nhập tên Brand Kit trước khi xuất file .odkit.".into());
+                return iced::Task::none();
+            }
+            let default_name = format!("{}.odkit", ai::brandkit::slugify(&a.vault.kit_name));
+            iced::Task::perform(
+                async move {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Xuất gói Brand Kit (.odkit)")
+                        .set_file_name(default_name)
+                        .add_filter("OpenDeck Brand Kit", &["odkit"])
+                        .save_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |p| Msg::Vault(VaultMsg::KitExportTo(p)),
+            )
+        }
+        VaultMsg::KitExportTo(None) => iced::Task::none(),
+        VaultMsg::KitExportTo(Some(out_path)) => {
+            let style_files = match &a.vault.kit_style_path {
+                Some(p) => match std::fs::read(p) {
+                    Ok(bytes) => {
+                        let fname = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "theme.css".into());
+                        vec![(fname, bytes)]
+                    }
+                    Err(e) => {
+                        a.vault.error = Some(format!("Không đọc được file style: {e}"));
+                        return iced::Task::none();
+                    }
+                },
+                None => Vec::new(),
+            };
+            let lib = a.ai.svc.library();
+            let picked_entries: Vec<ai::library::SkillEntry> = a
+                .vault
+                .kit_picked_skills
+                .iter()
+                .filter_map(|id| lib.find(id).ok())
+                .collect();
+            let vault_bytes = if a.vault.kit_include_vault {
+                let v = Vault::new(&a.dirs.data);
+                v.export_vault_pack_bytes().ok()
+            } else {
+                None
+            };
+            let colors: Vec<String> = a.vault.kit_colors.split(',').map(|s| s.trim().to_string()).collect();
+            let fonts: Vec<String> = a.vault.kit_fonts.split(',').map(|s| s.trim().to_string()).collect();
+            match ai::brandkit::export_odkit_bytes(ai::brandkit::BrandKitExportInput {
+                name: &a.vault.kit_name,
+                description: &a.vault.kit_desc,
+                author: &a.vault.kit_author,
+                version: &a.vault.kit_version,
+                colors,
+                fonts,
+                style_files,
+                skills: &picked_entries,
+                vault_pack_bytes: vault_bytes.as_deref(),
+            }) {
+                Ok((manifest, bytes)) => match std::fs::write(&out_path, bytes) {
+                    Ok(()) => {
+                        a.vault.error = None;
+                        a.vault.status = Some(format!(
+                            "Đã xuất Brand Kit \"{}\" ({} kỹ năng, {} tài sản Kho) ra {}",
+                            manifest.name, manifest.skill_count, manifest.vault_count, out_path.display()
+                        ));
+                    }
+                    Err(e) => a.vault.error = Some(format!("Không ghi được file .odkit: {e}")),
+                },
+                Err(e) => a.vault.error = Some(e),
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitImportPick => iced::Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Mở gói Brand Kit (.odkit)")
+                    .add_filter("OpenDeck Brand Kit", &["odkit", "zip"])
+                    .pick_file()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            },
+            |p| Msg::Vault(VaultMsg::KitImportLoaded(p)),
+        ),
+        VaultMsg::KitImportLoaded(None) => iced::Task::none(),
+        VaultMsg::KitImportLoaded(Some(path)) => {
+            match std::fs::read(&path) {
+                Ok(bytes) => match ai::brandkit::inspect_odkit_bytes(&bytes) {
+                    Ok(prev) => {
+                        a.vault.kit_pending_bytes = Some(bytes);
+                        a.vault.kit_pending_preview = Some(prev);
+                        a.vault.error = None;
+                        a.vault.status = Some("Đã quét an toàn gói .odkit — xem trước rồi bấm Cài đặt vào máy.".into());
+                    }
+                    Err(e) => {
+                        a.vault.kit_pending_bytes = None;
+                        a.vault.kit_pending_preview = None;
+                        a.vault.error = Some(e);
+                    }
+                },
+                Err(e) => a.vault.error = Some(format!("Không đọc được file .odkit: {e}")),
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitImportCancel => {
+            a.vault.kit_pending_bytes = None;
+            a.vault.kit_pending_preview = None;
+            iced::Task::none()
+        }
+        VaultMsg::KitImportInstall => {
+            let Some(bytes) = a.vault.kit_pending_bytes.take() else { return iced::Task::none() };
+            a.vault.kit_pending_preview = None;
+            let lib = a.ai.svc.library();
+            let v = Vault::new(&a.dirs.data);
+            match ai::brandkit::install_odkit_bytes(&bytes, &a.dirs.data, &lib, &v) {
+                Ok(rep) => {
+                    a.vault.refresh(&a.dirs.data);
+                    a.vault.installed_kits = ai::brandkit::list_installed_kits(&a.dirs.data);
+                    a.skills.list = lib.list();
+                    a.vault.error = None;
+                    a.vault.status = Some(format!(
+                        "Đã cài Brand Kit \"{}\" v{}: {} kỹ năng, {} tài sản Kho, {} file style.",
+                        rep.name, rep.version, rep.skills_imported.len(), rep.vault_imported, rep.style_files_saved
+                    ));
+                }
+                Err(e) => a.vault.error = Some(e),
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitRemove(id) => {
+            match ai::brandkit::remove_installed_kit(&a.dirs.data, &id) {
+                Ok(()) => {
+                    a.vault.installed_kits = ai::brandkit::list_installed_kits(&a.dirs.data);
+                    a.vault.status = Some("Đã gỡ bản ghi Brand Kit đã cài.".into());
+                    a.vault.error = None;
+                }
+                Err(e) => a.vault.error = Some(e),
+            }
+            iced::Task::none()
+        }
     }
 }
 
@@ -885,6 +1100,11 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
             vt.tab == VaultTab::Suggest,
             Msg::Vault(VaultMsg::Tab(VaultTab::Suggest)),
         ),
+        chip(
+            format!("Brand Kit (.odkit) ({})", vt.installed_kits.len()),
+            vt.tab == VaultTab::BrandKit,
+            Msg::Vault(VaultMsg::Tab(VaultTab::BrandKit)),
+        ),
         Space::new().width(Length::Fill),
     ]
     .spacing(6)
@@ -1088,6 +1308,132 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
         .spacing(10)
         .height(Length::Fill)
         .into()
+    } else if vt.tab == VaultTab::BrandKit {
+        let mut col = Column::new().spacing(12);
+
+        // 1. Nhập gói .odkit
+        let mut imp = column![
+            row![
+                text("Nhập gói Brand Kit (.odkit)").size(14.5).font(SEMI).color(p.ink),
+                Space::new().width(Length::Fill),
+                button(text("Mở file .odkit…").size(12.5).font(SEMI)).padding([6, 14]).style(ink_pill).on_press(Msg::Vault(VaultMsg::KitImportPick)),
+            ].align_y(Alignment::Center),
+            text("Tự động quét an toàn (chặn file chạy, symlink, path traversal & prompt-injection) trước khi cài 1 chạm.").size(11.5).color(p.muted2),
+        ].spacing(6);
+
+        if let Some(prev) = &vt.kit_pending_preview {
+            let mut pc = column![
+                row![
+                    text(format!("{} · v{}", prev.manifest.name, prev.manifest.version)).size(14).font(BOLD).color(p.ink),
+                    Space::new().width(Length::Fill),
+                    text(format!("{} kỹ năng · {} Kho · {} style", prev.skill_slugs.len(), prev.vault_items, prev.style_files.len())).size(12).color(p.muted),
+                ].align_y(Alignment::Center),
+            ].spacing(6);
+            if !prev.manifest.description.is_empty() {
+                pc = pc.push(text(prev.manifest.description.as_str()).size(12).color(p.muted));
+            }
+            if !prev.risks.is_empty() {
+                pc = pc.push(text(format!("⚠ Cảnh báo {} dấu hiệu rủi ro trong SKILL.md", prev.risks.len())).size(12).color(p.danger));
+            }
+            if !prev.blocked_files.is_empty() {
+                pc = pc.push(text(format!("Đã chặn {} file không hợp lệ trong gói.", prev.blocked_files.len())).size(11.5).color(p.danger));
+            }
+            pc = pc.push(row![
+                Space::new().width(Length::Fill),
+                button(text("Huỷ").size(12.5)).padding([5, 12]).style(outline).on_press(Msg::Vault(VaultMsg::KitImportCancel)),
+                button(text("Cài đặt vào máy").size(12.5).font(SEMI)).padding([5, 14]).style(ink_pill).on_press(Msg::Vault(VaultMsg::KitImportInstall)),
+            ].spacing(8));
+            imp = imp.push(container(pc).padding(10).width(Length::Fill).style(panel(p.surface2, 8.0, Some(p.acc))));
+        }
+        col = col.push(container(imp).padding(12).width(Length::Fill).style(panel(p.surface, 10.0, Some(p.line2))));
+
+        // 2. Xuất gói .odkit từ máy hiện tại
+        let style_label = vt
+            .kit_style_path
+            .as_ref()
+            .and_then(|x| x.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Chưa đính kèm file style".into());
+        let mut skill_box = Row::new().spacing(6);
+        for sk in a.skills.list.iter().filter(|s| s.src == ai::library::SkillSrc::User) {
+            let picked = vt.kit_picked_skills.contains(&sk.id);
+            let sid = sk.id.clone();
+            skill_box = skill_box.push(chip(
+                format!("{}{}", if picked { "✓ " } else { "" }, sk.name),
+                picked,
+                Msg::Vault(VaultMsg::KitToggleSkill(sid, !picked)),
+            ));
+        }
+        let exp = column![
+            text("Đóng gói Brand Kit mới (.odkit)").size(14.5).font(SEMI).color(p.ink),
+            row![
+                text_input("Tên Brand Kit (vd: HITEX Brand)", &vt.kit_name).on_input(|s| Msg::Vault(VaultMsg::KitName(s))).padding([7, 10]).size(13).width(Length::FillPortion(2)).style(input),
+                text_input("Tác giả", &vt.kit_author).on_input(|s| Msg::Vault(VaultMsg::KitAuthor(s))).padding([7, 10]).size(13).width(Length::FillPortion(1)).style(input),
+                text_input("Phiên bản", &vt.kit_version).on_input(|s| Msg::Vault(VaultMsg::KitVersion(s))).padding([7, 10]).size(13).width(90).style(input),
+            ].spacing(8),
+            text_input("Mô tả ngắn…", &vt.kit_desc).on_input(|s| Msg::Vault(VaultMsg::KitDesc(s))).padding([7, 10]).size(13).style(input),
+            row![
+                text_input("Màu hex (cách nhau dấu phẩy)", &vt.kit_colors).on_input(|s| Msg::Vault(VaultMsg::KitColors(s))).padding([7, 10]).size(12.5).width(Length::FillPortion(1)).style(input),
+                text_input("Font (cách nhau dấu phẩy)", &vt.kit_fonts).on_input(|s| Msg::Vault(VaultMsg::KitFonts(s))).padding([7, 10]).size(12.5).width(Length::FillPortion(1)).style(input),
+            ].spacing(8),
+            row![
+                checkbox(vt.kit_include_vault).label(format!("Kèm Kho tài sản ({} mục)", vt.items.len())).on_toggle(|b| Msg::Vault(VaultMsg::KitIncludeVault(b))).size(16).text_size(12.5),
+                Space::new().width(Length::Fill),
+                text(style_label).size(12).color(p.muted),
+                button(text("Chọn style…").size(12)).padding([4, 10]).style(outline).on_press(Msg::Vault(VaultMsg::KitPickStyle)),
+                if vt.kit_style_path.is_some() {
+                    Element::from(button(text("×").size(12)).padding([4, 8]).style(outline).on_press(Msg::Vault(VaultMsg::KitClearStyle)))
+                } else {
+                    Space::new().into()
+                },
+            ].spacing(8).align_y(Alignment::Center),
+            if a.skills.list.iter().any(|s| s.src == ai::library::SkillSrc::User) {
+                Element::from(column![text("Kỹ năng cá nhân đính kèm:").size(12).color(p.muted), skill_box.wrap()].spacing(6))
+            } else {
+                Element::from(text("Chưa có kỹ năng riêng (mục Của bạn) để đính kèm.").size(11.5).color(p.muted2))
+            },
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Xuất gói .odkit").size(13).font(SEMI)).padding([7, 16]).style(ink_pill).on_press(Msg::Vault(VaultMsg::KitExport)),
+            ],
+        ].spacing(8);
+        col = col.push(container(exp).padding(12).width(Length::Fill).style(panel(p.surface, 10.0, Some(p.line2))));
+
+        // 3. Danh sách Brand Kit đã cài
+        let mut inst = column![text(format!("Brand Kit đã cài ({})", vt.installed_kits.len())).size(13.5).font(SEMI).color(p.ink)].spacing(6);
+        if vt.installed_kits.is_empty() {
+            inst = inst.push(text("Chưa cài Brand Kit nào trên máy này.").size(12).color(p.muted2));
+        } else {
+            for k in &vt.installed_kits {
+                let m = &k.manifest;
+                let kid = m.id.clone();
+                inst = inst.push(
+                    container(
+                        row![
+                            column![
+                                text(format!("{} · v{}", m.name, m.version)).size(13).font(SEMI).color(p.ink),
+                                text(format!("{} kỹ năng · {} Kho · {} style · {}", m.skill_count, m.vault_count, m.style_files.len(), if m.author.is_empty() { "Nội bộ" } else { m.author.as_str() })).size(11.5).color(p.muted),
+                            ].spacing(2).width(Length::Fill),
+                            button(text("Xoá").size(11.5).color(p.danger)).padding([4, 10]).style(outline).on_press(Msg::Vault(VaultMsg::KitRemove(kid))),
+                        ].align_y(Alignment::Center)
+                    ).padding([8, 10]).width(Length::Fill).style(panel(p.surface2, 8.0, Some(p.line)))
+                );
+            }
+        }
+        col = col.push(container(inst).padding(12).width(Length::Fill).style(panel(p.surface, 10.0, Some(p.line2))));
+
+        let mut wrap = Column::new().spacing(8);
+        if let Some(e) = &vt.error {
+            wrap = wrap.push(container(text(e.as_str()).size(12.5).color(p.danger)).padding([7, 12]).width(Length::Fill).style(panel(p.danger_bg, 8.0, Some(p.danger_line))));
+        } else if let Some(s) = &vt.status {
+            wrap = wrap.push(container(text(s.as_str()).size(12.5).color(p.ok)).padding([7, 12]).width(Length::Fill).style(panel(p.surface2, 8.0, Some(p.line2))));
+        }
+        wrap = wrap.push(scrollable(col.padding(iced::Padding { top: 2.0, right: 6.0, bottom: 4.0, left: 0.0 })).height(Length::Fill));
+        wrap = wrap.push(row![
+            Space::new().width(Length::Fill),
+            button(text("Đóng").size(13)).padding([7, 14]).style(outline).on_press(Msg::Vault(VaultMsg::Close)),
+        ]);
+        wrap.height(Length::Fill).into()
     } else {
         let filtered = vault::filter_items(&vt.items, &vt.search, vt.kind_filter, vt.tag_filter.as_deref());
 

@@ -11,6 +11,7 @@ pub mod accounts;
 pub mod api;
 pub mod ask;
 pub mod attach;
+pub mod brandkit;
 pub mod context;
 pub mod copilot;
 pub mod deckops;
