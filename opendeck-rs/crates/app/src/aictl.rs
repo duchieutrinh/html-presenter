@@ -57,6 +57,18 @@ impl Screenshotter for Shots {
     }
 }
 
+/// Lượt gửi đang chờ xác nhận do vượt ngưỡng token (`aiConfirmThreshold`).
+#[derive(Debug, Clone)]
+pub struct PendingSend {
+    pub text: String,
+    pub fresh: bool,
+    pub account_id: String,
+    pub model_override: Option<String>,
+    pub route_badge: String,
+    pub route_reason: String,
+    pub estimate: ai::router::TokenEstimate,
+}
+
 /// Trạng thái khung trò chuyện (ai.js).
 pub struct AiUi {
     pub svc: AiService,
@@ -82,6 +94,10 @@ pub struct AiUi {
     pub conn: crate::app::Connect,
     /// lỗi ở ô Tạo slide trang chủ
     pub home_err: Option<String>,
+    /// ô nhập ngưỡng cảnh báo token (trong hộp Tài khoản AI)
+    pub threshold_in: String,
+    /// lượt gửi đang chờ xác nhận khi vượt ngưỡng token
+    pub pending_send: Option<PendingSend>,
 }
 
 impl AiUi {
@@ -91,7 +107,7 @@ impl AiUi {
         let svc = AiService::new(AiConfig { data_dir: data_dir.join("ai"), decks_dir: decks_dir.to_path_buf(), can_install: true, gemini_base: None, home_dir: None }, deck.clone(), Arc::new(Shots));
         AiUi {
             svc, deck, opened_rx: rx, key: String::new(), chat: String::new(), chats: vec![], msgs: vec![], running: false, queue: vec![], accounts: vec![],
-            account: String::new(), files: vec![], picked_skills: vec![], uploading: 0, input: iced::widget::text_editor::Content::new(), brief: vec![], brief_open: false, del_sure: false, auto: true, conn: Default::default(), home_err: None,
+            account: String::new(), files: vec![], picked_skills: vec![], uploading: 0, input: iced::widget::text_editor::Content::new(), brief: vec![], brief_open: false, del_sure: false, auto: true, conn: Default::default(), home_err: None, threshold_in: String::new(), pending_send: None,
         }
     }
 

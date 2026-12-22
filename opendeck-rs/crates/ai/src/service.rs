@@ -84,6 +84,9 @@ pub struct SendArgs {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// Ghi đè model cho riêng lượt này (Hybrid Smart Routing — không sửa accounts.json).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// [{id, name, kind}] — file đã đính kèm (attach)
     #[serde(default)]
     pub files: Vec<Value>,
@@ -777,7 +780,7 @@ impl AiService {
         let title = chrono::Local::now().format("Bo slide %Y-%m-%d %H%M").to_string();
         self.inner.create_deck(&title).await?;
         let text = if a.text.trim().is_empty() { "Làm bài trình bày từ file đính kèm.".into() } else { a.text.trim().to_string() };
-        send(&self.inner, SendArgs { text, account_id: a.account_id, files: a.files, ..Default::default() }, true).await?;
+        send(&self.inner, SendArgs { text, account_id: a.account_id, model: a.model, files: a.files, ..Default::default() }, true).await?;
         Ok(())
     }
 
@@ -1052,7 +1055,10 @@ fn send(inner: &Arc<Inner>, a: SendArgs, fresh: bool) -> BoxFut<'_, R<Value>> {
             return Ok(json!({ "queued": true }));
         }
         let deck = i.ops.deck().ok_or("Chưa mở bộ slide")?;
-        let account = a.account_id.as_deref().and_then(|id| i.accounts.get(id)).unwrap_or_else(|| i.accounts.list().remove(0));
+        let mut account = a.account_id.as_deref().and_then(|id| i.accounts.get(id)).unwrap_or_else(|| i.accounts.list().remove(0));
+        if let Some(m) = a.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            account.model = Some(m.to_string());
+        }
         let (key, chat) = i.now(&mut st);
         let mut att = Vec::new();
         for f in &a.files {
