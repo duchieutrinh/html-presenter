@@ -12,6 +12,7 @@ pub mod api;
 pub mod ask;
 pub mod attach;
 pub mod context;
+pub mod copilot;
 pub mod deckops;
 pub mod gemini;
 pub mod guard;

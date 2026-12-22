@@ -66,7 +66,8 @@ pub(crate) fn audience_payload(rev: u64, draw_seq: u64, s: &Snapshot, deck: Opti
             "poll": poll,
         },
         "deck": deck.map(|d| json!({
-            "id": d.id,
+            // Đảm bảo không bao giờ phát id rỗng (nếu rỗng watch.html sẽ tạo URL /deck//... gây lỗi 403)
+            "id": if d.id.is_empty() { "deck" } else { d.id.as_str() },
             "title": d.title,
             "size": [d.size.0, d.size.1],
             "slides": d.slides.iter().enumerate().map(|(i, sl)| json!({
@@ -140,8 +141,12 @@ pub fn export_qa_markdown_at(qa: &[Question], deck_title: &str, lang: &str, now:
             let time = Local.timestamp_millis_opt(at).single().map(|t| fmt_hm(&t, en)).unwrap_or_default();
             let who = if q.author.is_empty() { if en { "Anonymous" } else { "Ẩn danh" } } else { q.author.as_str() };
             lines.push(format!("### {}. [{}] {}", idx + 1, if q.answered { 'x' } else { ' ' }, q.text));
+            let slide_part = match q.slide {
+                Some(n) if n >= 1 => format!(" · **{}:** {n}", if en { "Slide" } else { "Slide" }),
+                _ => String::new(),
+            };
             lines.push(format!(
-                "- **{}:** {} · **{}:** {} · **{}:** {}",
+                "- **{}:** {} · **{}:** {} · **{}:** {}{slide_part}",
                 if en { "From" } else { "Người hỏi" }, who,
                 if en { "Time" } else { "Lúc" }, time,
                 if en { "Status" } else { "Trạng thái" }, status,
@@ -224,13 +229,13 @@ mod tests {
         let now = Local.with_ymd_and_hms(2026, 1, 5, 9, 7, 3).unwrap();
         let at = Local.with_ymd_and_hms(2026, 1, 5, 14, 30, 0).unwrap().timestamp_millis();
         let qa = vec![
-            Question { id: "a".into(), author: "".into(), text: "Câu 1?".into(), at, answered: true, spotlight: false },
-            Question { id: "b".into(), author: "Lan".into(), text: "Câu 2?".into(), at, answered: false, spotlight: false },
+            Question { id: "a".into(), author: "".into(), text: "Câu 1?".into(), at, answered: true, spotlight: false, slide: None },
+            Question { id: "b".into(), author: "Lan".into(), text: "Câu 2?".into(), at, answered: false, spotlight: false, slide: Some(4) },
         ];
         let md = export_qa_markdown_at(&qa, "Bộ slide", "vi", now);
         let want = "# Tổng hợp câu hỏi Q&A — Bộ slide\n\n- **Thời gian xuất:** 09:07:03 5/1/2026\n- **Tổng số câu hỏi:** 2 (1 đã trả lời, 1 chưa trả lời)\n\n---\n\n\
 ### 1. [x] Câu 1?\n- **Người hỏi:** Ẩn danh · **Lúc:** 14:30 · **Trạng thái:** Đã trả lời\n\n\
-### 2. [ ] Câu 2?\n- **Người hỏi:** Lan · **Lúc:** 14:30 · **Trạng thái:** Chưa trả lời\n";
+### 2. [ ] Câu 2?\n- **Người hỏi:** Lan · **Lúc:** 14:30 · **Trạng thái:** Chưa trả lời · **Slide:** 4\n";
         assert_eq!(md, want);
         let en = export_qa_markdown_at(&[], "", "en", now);
         assert!(en.starts_with("# Audience Q&A — HTML Presenter\n\n- **Exported at:** 1/5/2026, 9:07:03 AM\n- **Total questions:** 0 (0 answered, 0 pending)"));

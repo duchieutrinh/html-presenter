@@ -121,8 +121,14 @@
   const pickedKey = id => 'hp_vote_' + id;
 
   const cid = Math.random().toString(36).slice(2, 10);
-  let state = null, deck = null, reviewIdx = null, loadedKey = null, lastPt = null;
+  let state = null, deck = null, reviewIdx = null, loadedKey = null, lastPt = null, askedSlide = null;
   let curRev = 0, curDrawSeq = 0, polling = false;
+
+  function currentSlideNum() {
+    if (!state || !deck || !deck.slides || !deck.slides.length) return null;
+    const idx = reviewIdx != null ? reviewIdx : (state.index || 0);
+    return Math.max(1, Math.min(deck.slides.length, idx + 1));
+  }
 
   function toast(msg) {
     const t = $('toast'); t.textContent = msg; t.classList.add('on');
@@ -181,12 +187,13 @@
     }
 
     const sl = deck.slides[showIdx];
-    const nextKey = sl ? (deck.id + ':' + sl.file) : null;
+    const deckId = deck.id || 'deck';
+    const nextKey = sl ? (deckId + ':' + sl.file) : null;
     if (sl && nextKey !== loadedKey) {
       loadedKey = nextKey;
       $('ink').getContext('2d').clearRect(0, 0, $('ink').width, $('ink').height);
       $('laser').style.display = 'none';
-      $('frame').src = 'watch/' + encodeURIComponent(k) + '/deck/' + encodeURIComponent(deck.id) + '/' + encodeURI(sl.file);
+      $('frame').src = 'watch/' + encodeURIComponent(k) + '/deck/' + encodeURIComponent(deckId) + '/' + encodeURI(sl.file);
     } else {
       syncFrameStep();
     }
@@ -254,17 +261,21 @@
     else if (r.error) toast(r.error);
   };
 
-  $('bAsk').onclick = () => { if (state && state.qaOpen) $('qaModal').classList.add('on'); };
-  $('qaCancel').onclick = () => $('qaModal').classList.remove('on');
+  $('bAsk').onclick = () => { if (state && state.qaOpen) { askedSlide = currentSlideNum(); $('qaModal').classList.add('on'); } };
+  $('qaCancel').onclick = () => { askedSlide = null; $('qaModal').classList.remove('on'); };
   $('qaSend').onclick = async () => {
     const text = $('qaText').value.trim();
     if (!text) return;
+    const slide = askedSlide != null ? askedSlide : currentSlideNum();
+    const payload = { author: $('qaAuthor').value.trim(), text };
+    if (slide != null) payload.slide = slide;
     const r = await fetch('watch/qa?k=' + encodeURIComponent(k), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ author: $('qaAuthor').value.trim(), text }),
+      body: JSON.stringify(payload),
     }).then(x => x.json()).catch(() => ({}));
     if (r.ok) {
       $('qaText').value = '';
+      askedSlide = null;
       $('qaModal').classList.remove('on');
       toast(state && state.lang === 'en' ? 'Question sent!' : 'Đã gửi câu hỏi!');
     } else toast(r.error || 'Lỗi gửi câu hỏi');
