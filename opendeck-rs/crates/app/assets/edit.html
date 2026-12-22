@@ -59,6 +59,9 @@ input,select,textarea{font:inherit;color:inherit;user-select:text;-webkit-user-s
 .gs.y b{left:calc(14px * var(--k,1))}
 .loading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 16px;border-radius:8px;background:rgba(0,0,0,.7);color:#fff;display:none}
 .loading.on{display:block}
+.placeLayer{position:absolute;inset:0;display:none;pointer-events:auto;cursor:crosshair;background:rgba(37,99,235,.04);z-index:20}
+.placeGhost{position:absolute;display:none;align-items:center;justify-content:center;border:calc(2px * var(--k,1)) dashed #3b82f6;background:rgba(37,99,235,.32);color:#fff;text-shadow:0 calc(1px * var(--k,1)) calc(3px * var(--k,1)) rgba(15,23,42,.65);font:600 calc(13px * var(--k,1))/1.25 system-ui,sans-serif;border-radius:calc(8px * var(--k,1));pointer-events:none;text-align:center;padding:calc(6px * var(--k,1))}
+.placeHint{position:absolute;left:50%;top:calc(14px * var(--k,1));transform:translateX(-50%);max-width:94%;background:rgba(15,23,42,.9);color:#fff;font:600 calc(12px * var(--k,1))/1.3 system-ui,sans-serif;padding:calc(6px * var(--k,1)) calc(14px * var(--k,1));border-radius:999px;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 calc(4px * var(--k,1)) calc(14px * var(--k,1)) rgba(0,0,0,.28)}
 /* khối dùng chung (data-shared) */
 .sel.shared{outline-color:#7c3aed}
 .sel.shared .tag{background:#7c3aed}
@@ -127,6 +130,10 @@ input,select,textarea{font:inherit;color:inherit;user-select:text;-webkit-user-s
         <span class="tag" id="selTag"></span>
         <i class="h nw" data-h="nw"></i><i class="h ne" data-h="ne"></i><i class="h sw" data-h="sw"></i><i class="h se" data-h="se"></i>
         <i class="h e" data-h="e"></i><i class="h s" data-h="s"></i>
+      </div>
+      <div class="placeLayer" id="placeLayer">
+        <div class="placeHint" id="placeHint"></div>
+        <div class="placeGhost" id="placeGhost"></div>
       </div>
     </div>
   </div>

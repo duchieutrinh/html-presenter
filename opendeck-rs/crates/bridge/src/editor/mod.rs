@@ -31,6 +31,7 @@ mod canvas;
 mod inspect;
 pub mod logic;
 pub mod panel;
+mod place;
 
 use logic::Rect;
 use serde_json::{json, Map, Value};
@@ -469,6 +470,7 @@ pub fn boot(search: &str) -> Result<(), JsValue> {
     listen::<web_sys::Event>(&frame, "load", false, |_| on_frame_load());
     canvas::boot(&canvas_el)?;
     inspect::boot();
+    place::boot();
     inspect::render();
     Ok(())
 }
@@ -518,12 +520,18 @@ pub fn edit_cmd(name: &str, arg_json: &str) {
         "insertHtml" => {
             if let Some(html) = a["html"].as_str().filter(|s| !s.trim().is_empty()) {
                 if let Some(stg) = canvas::stage_el() {
-                    op(json!([{ "op": "insert", "id": id_of(&stg), "html": html }]), OpOpts::default());
+                    let body = match (a["x"].as_f64(), a["y"].as_f64()) {
+                        (Some(x), Some(y)) => place::position_html_at(html, x, y),
+                        _ => html.to_string(),
+                    };
+                    op(json!([{ "op": "insert", "id": id_of(&stg), "html": body }]), OpOpts::default());
                 } else {
                     toast("Slide này không có khung .stage để chèn", true);
                 }
             }
         }
+        "beginPlace" => place::begin(&a),
+        "cancelPlace" => place::cancel(true),
         "captureSel" => {
             let sel = st(|s| s.sel.clone());
             match sel.and_then(|e| id_of(&e).map(|id| (id, e.tag_name()))) {

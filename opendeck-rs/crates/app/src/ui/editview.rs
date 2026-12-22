@@ -103,15 +103,27 @@ fn comp_list(a: &App) -> Element<'_, Msg> {
             .style(small)
             .on_press(Msg::Vault(super::vault::VaultMsg::CaptureSelected)),
     ].spacing(5));
+    c = c.push(text("Bấm chọn thành phần rồi rê & bấm đúng chỗ trên slide để đặt · Esc huỷ.").size(11).color(p.muted2).line_height(1.35));
     let mut group = String::new();
     for comp in &a.ed.comps {
         if comp.group != group {
             group = comp.group.clone();
             c = c.push(container(text(group.to_uppercase()).size(11).font(BOLD).color(p.muted2)).padding(iced::Padding { top: 8.0, ..Default::default() }));
         }
-        let mut r = row![text(comp.name.clone()).size(13).color(p.ink), Space::new().width(Length::Fill)].align_y(Alignment::Center);
+        let mut r = row![
+            button(text(comp.name.clone()).size(13).color(p.ink))
+                .width(Length::Fill)
+                .padding([7, 6])
+                .style(flat)
+                .on_press(Msg::PlaceComp(comp.id.clone(), comp.name.clone())),
+            tooltip(
+                button(text("+").size(13).font(BOLD).color(p.muted)).padding([4, 7]).style(flat).on_press(Msg::InsertComp(comp.id.clone())),
+                container(text("Chèn vào giữa slide").size(11.5)).padding([3, 7]).style(tip_box()),
+                tooltip::Position::Top,
+            ),
+        ].align_y(Alignment::Center);
         if !comp.builtin { r = r.push(button(text("×").size(14).color(p.muted2)).padding([0, 6]).style(flat).on_press(Msg::DeleteComp(comp.id.clone()))); }
-        c = c.push(button(r).width(Length::Fill).padding([9, 10]).style(small).on_press(Msg::InsertComp(comp.id.clone())));
+        c = c.push(container(r).width(Length::Fill).padding([1, 4]).style(panel(p.surface, 8.0, Some(p.line))));
     }
     scrollable(c).height(Length::Fill).into()
 }
