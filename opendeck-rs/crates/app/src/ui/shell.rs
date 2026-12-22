@@ -203,6 +203,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             item(Some(ic::BOPEN), "Mở thư mục gói slide…", Some("Ctrl O"), Msg::PickFolder),
             item(Some(ic::BZIP), "Mở gói .zip / .hpdeck / .pptx…", None, Msg::PickFile),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
+            item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
             sep(),
             item(None, "Mở thư mục gói", None, Msg::RevealDeck),
             item(None, "Tải lại gói", Some("Ctrl R"), Msg::ReloadDeck),
@@ -228,6 +229,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
         Menu::EFile => (190.0, column![
             item(Some(ic::BZIP), "Lưu gói .zip", Some("Mở lại để sửa tiếp"), Msg::SaveZip),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
+            item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
             sep(),
             item(Some(ic::MHOME), "Về màn chính", None, Msg::Page(Page::Deck)),
         ]),

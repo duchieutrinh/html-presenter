@@ -86,6 +86,23 @@ fn comp_list(a: &App) -> Element<'_, Msg> {
         .width(Length::Fill).height(38).padding(0).style(small).on_press(m);
     let mut c = Column::new().spacing(8).padding([12, 10]);
     c = c.push(row![add(ic::BTEXT, "Chữ", Msg::InsertComp("para".into())), add(ic::BIMAGE, "Ảnh", Msg::AddImage)].spacing(8));
+    c = c.push(row![
+        button(container(text("Kho").size(12).font(SEMI).color(p.acc)).center_x(Length::Fill))
+            .width(Length::FillPortion(2))
+            .padding([6, 6])
+            .style(outline)
+            .on_press(Msg::Vault(super::vault::VaultMsg::Open)),
+        button(container(text("Gợi ý").size(12).font(SEMI).color(p.blue)).center_x(Length::Fill))
+            .width(Length::FillPortion(2))
+            .padding([6, 6])
+            .style(outline)
+            .on_press(Msg::Vault(super::vault::VaultMsg::OpenSuggest(super::vault::SuggestSource::CurrentSlide))),
+        button(container(text("Lưu khối").size(12).font(SEMI).color(p.ink)).center_x(Length::Fill))
+            .width(Length::FillPortion(3))
+            .padding([6, 6])
+            .style(small)
+            .on_press(Msg::Vault(super::vault::VaultMsg::CaptureSelected)),
+    ].spacing(5));
     let mut group = String::new();
     for comp in &a.ed.comps {
         if comp.group != group {
