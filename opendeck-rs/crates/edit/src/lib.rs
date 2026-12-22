@@ -14,6 +14,7 @@ mod entities;
 pub mod htmledit;
 pub mod library;
 pub mod shared;
+pub mod spell;
 
 pub use components::Component;
 pub use editor::*;

@@ -14,36 +14,68 @@ impl R {
 pub const HEADER: f32 = 36.0;
 /// Rail biểu tượng bên trái (--rail)
 pub const RAIL: f32 = 56.0;
-/// Khay ghi chú dưới slide (header.css: 150px)
-pub const NOTES: f32 = 150.0;
+/// Tỉ lệ mặc định các khối panel (có thể kéo thả tự do để thay đổi và lưu vào `prefs.json`).
+pub const DEFAULT_NOTES_RATIO: f32 = 0.19;
+pub const MIN_NOTES_RATIO: f32 = 0.10;
+pub const MAX_NOTES_RATIO: f32 = 0.55;
 
-/// Cột ảnh thu nhỏ: clamp(230px, 17.7vw, 260px)
-pub fn side(win_w: f32) -> f32 { (win_w * 0.177).clamp(230.0, 260.0) }
+pub const DEFAULT_DECK_LEFT_RATIO: f32 = 0.18;
+pub const MIN_DECK_LEFT_RATIO: f32 = 0.12;
+pub const MAX_DECK_LEFT_RATIO: f32 = 0.36;
+
+pub const DEFAULT_EDIT_LEFT_RATIO: f32 = 0.16;
+pub const MIN_EDIT_LEFT_RATIO: f32 = 0.11;
+pub const MAX_EDIT_LEFT_RATIO: f32 = 0.32;
+
+pub const DEFAULT_EDIT_RIGHT_RATIO: f32 = 0.24;
+pub const MIN_EDIT_RIGHT_RATIO: f32 = 0.18;
+pub const MAX_EDIT_RIGHT_RATIO: f32 = 0.44;
+
+/// Độ dày vùng kéo thả splitter (px logic; vạch nhìn thấy vẫn chỉ 1px).
+pub const SPLIT_HIT: f32 = 6.0;
+
+/// Chiều cao khay ghi chú linh động theo chiều cao cửa sổ (màn tổng quan).
+pub fn notes_h(win_h: f32, ratio: f32) -> f32 {
+    (win_h * ratio.clamp(MIN_NOTES_RATIO, MAX_NOTES_RATIO)).clamp(84.0, (win_h - HEADER - 160.0).max(96.0))
+}
+
+/// Cột ảnh thu nhỏ ở màn tổng quan (kéo thả đổi tỉ lệ).
+pub fn side(win_w: f32, ratio: f32) -> f32 {
+    (win_w * ratio.clamp(MIN_DECK_LEFT_RATIO, MAX_DECK_LEFT_RATIO)).clamp(160.0, (win_w - RAIL - 280.0).max(180.0))
+}
 
 /// Vùng slide xem trước ở màn bộ slide (webview phủ cả vùng, sân khấu tự chừa lề 28px).
-pub fn deck_preview(win_w: f32, win_h: f32, side_shown: bool) -> R {
-    let x = RAIL + if side_shown { side(win_w) } else { 0.0 };
-    R { x, y: HEADER, w: (win_w - x).max(1.0), h: (win_h - HEADER - NOTES).max(1.0) }
+pub fn deck_preview(win_w: f32, win_h: f32, side_shown: bool, left_w: f32, notes: f32) -> R {
+    let x = RAIL + if side_shown { left_w } else { 0.0 };
+    R { x, y: HEADER, w: (win_w - x).max(1.0), h: (win_h - HEADER - notes).max(1.0) }
 }
 
 // ── màn sửa slide (editor.css) ──
-/// cột trái: clamp(180px, 16vw, 232px)
-pub fn edit_left(win_w: f32) -> f32 { (win_w * 0.16).clamp(180.0, 232.0) }
-/// cột phải: clamp(300px, 24vw, 340px)
-pub fn edit_right(win_w: f32) -> f32 { (win_w * 0.24).clamp(300.0, 340.0) }
+/// cột trái (Slide / Thành phần) — kéo thả đổi tỉ lệ.
+pub fn edit_left(win_w: f32, ratio: f32) -> f32 {
+    (win_w * ratio.clamp(MIN_EDIT_LEFT_RATIO, MAX_EDIT_LEFT_RATIO)).clamp(150.0, (win_w * 0.4).max(160.0))
+}
+/// cột phải (Thuộc tính / Trợ lý AI) — kéo thả đổi tỉ lệ.
+pub fn edit_right(win_w: f32, ratio: f32) -> f32 {
+    (win_w * ratio.clamp(MIN_EDIT_RIGHT_RATIO, MAX_EDIT_RIGHT_RATIO)).clamp(240.0, (win_w * 0.48).max(260.0))
+}
 /// hàng thẻ "Thuộc tính | Trợ lý AI"
 pub const EDIT_TABS: f32 = 40.0;
-/// khung lời đọc (150px + lề dưới 14px)
-pub const EDIT_NOTES: f32 = 150.0;
 pub const EDIT_STATUS: f32 = 26.0;
 
+/// Chiều cao khung lời đọc linh động theo chiều cao cửa sổ (màn chỉnh sửa).
+pub fn edit_notes_h(win_h: f32, ratio: f32) -> f32 {
+    let max_h = (win_h - HEADER - EDIT_TABS - EDIT_STATUS - 140.0).max(96.0);
+    (win_h * ratio.clamp(MIN_NOTES_RATIO, MAX_NOTES_RATIO)).clamp(84.0, max_h)
+}
+
 /// Webview màn sửa: khung slide (+ bảng thuộc tính khi `with_inspector`).
-pub fn edit_view(win_w: f32, win_h: f32, side: bool, with_inspector: bool) -> R {
-    let x = if side { edit_left(win_w) } else { 0.0 };
-    let right = if with_inspector { 0.0 } else { edit_right(win_w) };
+pub fn edit_view(win_w: f32, win_h: f32, side: bool, with_inspector: bool, left_w: f32, right_w: f32, notes: f32) -> R {
+    let x = if side { left_w } else { 0.0 };
+    let right = if with_inspector { 0.0 } else { right_w };
     // có bảng thuộc tính: trang sửa tự vẽ hàng thẻ "Thuộc tính | Trợ lý AI" → phủ cả hàng thẻ
     let top = if with_inspector { HEADER } else { HEADER + EDIT_TABS };
-    R { x, y: top, w: (win_w - x - right).max(1.0), h: (win_h - top - EDIT_NOTES - EDIT_STATUS).max(1.0) }
+    R { x, y: top, w: (win_w - x - right).max(1.0), h: (win_h - top - notes - EDIT_STATUS).max(1.0) }
 }
 
 // ── màn người trình bày (presenter.css) ──
@@ -77,18 +109,22 @@ mod tests {
 
     #[test]
     fn side_column_clamps() {
-        assert_eq!(side(1000.0), 230.0);
-        assert_eq!(side(1400.0), 247.8);
-        assert_eq!(side(3000.0), 260.0);
+        assert_eq!(side(1000.0, DEFAULT_DECK_LEFT_RATIO), 180.0);
+        assert!((side(1400.0, DEFAULT_DECK_LEFT_RATIO) - 252.0).abs() < 0.01);
+        assert!(side(1400.0, 0.30) > side(1400.0, DEFAULT_DECK_LEFT_RATIO));
     }
 
     #[test]
     fn preview_fills_right_of_side() {
-        let r = deck_preview(1280.0, 820.0, true);
-        assert_eq!((r.x, r.y), (RAIL + 230.0, HEADER));
+        let lw = side(1280.0, DEFAULT_DECK_LEFT_RATIO);
+        let nh = notes_h(820.0, DEFAULT_NOTES_RATIO);
+        let r = deck_preview(1280.0, 820.0, true, lw, nh);
+        assert_eq!((r.x, r.y), (RAIL + lw, HEADER));
         assert_eq!(r.right(), 1280.0);
-        assert_eq!(r.bottom(), 820.0 - NOTES);
-        assert_eq!(deck_preview(1280.0, 820.0, false).x, RAIL);
+        assert_eq!(r.bottom(), 820.0 - nh);
+        assert_eq!(deck_preview(1280.0, 820.0, false, lw, nh).x, RAIL);
+        assert!(notes_h(1080.0, DEFAULT_NOTES_RATIO) > nh);
+        assert!(notes_h(820.0, 0.35) > nh);
     }
 
     #[test]

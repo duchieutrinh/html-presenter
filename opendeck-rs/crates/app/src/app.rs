@@ -14,7 +14,7 @@ use crate::jobs;
 use crate::remotectl::{self, ETab, Engage, RTab, Remote};
 use deck::Deck;
 use iced::widget::{image, text_editor};
-use iced::{keyboard, window, Size, Subscription, Task};
+use iced::{keyboard, mouse, window, Point, Size, Subscription, Task};
 use present::{Cmd, Screen, Show};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page { Start, Slides, Videos, Deck, Edit }
+
+/// Cạnh panel đang kéo thả để đổi kích thước tự do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragSplit { DeckLeft, EditLeft, EditRight, Notes }
 
 /// Menu thả xuống trên thanh trên.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +116,7 @@ struct ViewSt {
     overlay: Option<String>,
     /// chế độ bút đã gửi (màn người trình bày)
     draw_mode: Option<(String, String)>,
+    interact: Option<bool>,
     clear_ink: u32,
 }
 
@@ -140,11 +145,22 @@ pub struct App {
     pub ai_text: text_editor::Content,
     pub ai_files: Vec<PathBuf>,
     pub notes_size: f32,
+    pub notes_ratio: f32,
+    pub deck_left_ratio: f32,
+    pub edit_left_ratio: f32,
+    pub edit_right_ratio: f32,
+    pub drag_split: Option<DragSplit>,
+    pub hover_split: Option<DragSplit>,
     pub export: Option<ExportPanel>,
     pub remote: Remote,
     pub ed: EditState,
     pub ai: crate::aictl::AiUi,
+    pub spell: crate::ui::diff_review::SpellState,
+    pub skills: crate::ui::skills::SkillState,
+    pub multi_slides: std::collections::BTreeSet<usize>,
+    pub select_anchor: Option<usize>,
     pub shift: bool,
+    pub ctrl: bool,
     pub gm: GammaUi,
     /// bước hướng dẫn đang hiện
     pub guide: Option<usize>,
@@ -173,18 +189,17 @@ pub struct App {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    MainOpened(Size),
+    MainOpened,
     /// (cửa sổ, hệ số phóng, cỡ logic thật)
     Scale(window::Id, f32, Size),
     Resized(window::Id, Size),
     CloseRequested(window::Id),
     Win(WinAct),
-    Closed(window::Id),
     AudienceOpened(window::Id),
     CloseAudience(window::Id),
     Tick,
     Key(keyboard::Key, keyboard::Modifiers),
-    Mods(bool),
+    Mods { shift: bool, ctrl: bool },
     Dropped(PathBuf),
     Ignore,
     // trang chủ, thư viện
@@ -194,6 +209,7 @@ pub enum Msg {
     ToggleSide,
     PickFolder,
     PickFile,
+    PickPowerPoint,
     Picked(Option<PathBuf>),
     Open(PathBuf),
     AskRemove(Option<PathBuf>),
@@ -205,7 +221,6 @@ pub enum Msg {
     AiUnattach(usize),
     AiGo,
     VideoOpen(PathBuf),
-    VideoReveal(PathBuf),
     VideoSave(PathBuf, String),
     VideoSaveTo(PathBuf, Option<PathBuf>),
     VideoRemove(PathBuf),
@@ -220,6 +235,11 @@ pub enum Msg {
     TimerCustom(String),
     TimerCustomSet,
     NotesSize(f32),
+    SplitStart(DragSplit),
+    SplitHover(Option<DragSplit>),
+    CursorMove(Point),
+    MouseDown(window::Id),
+    MouseUp,
     SetDisplay(Option<String>),
     DrawColor(String),
     // xuất file
@@ -233,8 +253,10 @@ pub enum Msg {
     AiAccounts(serde_json::Value),
     AiInput(text_editor::Action),
     AiSend,
-    AiStop,
     AiQuick(String),
+    Spell(crate::ui::diff_review::SpellMsg),
+    Skill(crate::ui::skills::SkillMsg),
+    ClearMultiSlides,
     AiFiles,
     AiFilesPicked(Vec<PathBuf>),
     AiUnfile(usize),
@@ -348,17 +370,21 @@ impl App {
         let selftest = std::env::var("OPENDECK_SELFTEST").ok().map(|_| 0);
         let arg = std::env::args_os().nth(1).map(PathBuf::from);
         let notes_size = prefs.notes_size();
+        let notes_ratio = prefs.notes_ratio();
+        let deck_left_ratio = prefs.deck_left_ratio();
+        let edit_left_ratio = prefs.edit_left_ratio();
+        let edit_right_ratio = prefs.edit_right_ratio();
         let side = !prefs.bool("noSide");
         let mut app = App {
             main, size, dirs, prefs, page: Page::Start, menu: None, side, library: vec![], videos: vec![], confirm_remove: None, spec_open: false,
             deck: None, deck_path: None, current: Arc::new(RwLock::new(None)), idx: 0, thumbs: vec![], showing: None, ppop: None,
-            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size,
-            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), shift: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
+            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
+            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
         };
         app.remote.relay_url = app.prefs.relay_url();
         app.remote.relay_token = app.prefs.relay_token();
         app.refresh_library();
-        let mut t = vec![open.then(move |id| measure(id, Msg::MainOpened(size)))];
+        let mut t = vec![open.then(move |id| measure(id, Msg::MainOpened))];
         // sự kiện của trợ lý AI
         let rx = app.ai.svc.events();
         t.push(Task::run(futures::stream::unfold(rx, |mut rx| async move {
@@ -373,6 +399,7 @@ impl App {
         let svc = app.ai.svc.clone();
         t.push(Task::perform(async move { svc.accounts_view(true).await }, Msg::AiAccounts));
         app.ai.refresh();
+        app.skills.refresh(&app.ai.svc);
         if app.selftest.is_none() && !app.prefs.guide_done() { app.guide = Some(0); app.guide_first = true; }
         if let Some(p) = arg { t.push(Task::done(Msg::Open(p))) }
         (app, Task::batch(t))
@@ -395,8 +422,8 @@ impl App {
 
     fn file(&self, i: usize) -> Option<String> { self.deck.as_ref().and_then(|d| d.slides.get(i)).map(|s| s.file.clone()) }
 
-    /// Có lớp phủ Iced nào che vùng webview (menu, popup, lưới) không.
-    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.ai.conn.open || self.guide.is_some() }
+    /// Có lớp phủ Iced nào che vùng webview (menu, popup, lưới, hoặc đang kéo splitter) không.
+    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.ai.conn.open || self.spell.open || self.skills.open || self.guide.is_some() || self.drag_split.is_some() }
 
     /// Webview mong muốn: (chỗ, cửa sổ, vùng, hiện?, file, tải sẵn, bước, lớp phủ, ô gõ số)
     #[allow(clippy::type_complexity)]
@@ -406,10 +433,15 @@ impl App {
         let none = || (String::new(), String::new());
         match &self.showing {
             None => {
+                let lw = layout::side(w, self.deck_left_ratio);
+                let elw = layout::edit_left(w, self.edit_left_ratio);
+                let erw = layout::edit_right(w, self.edit_right_ratio);
+                let nh = layout::notes_h(h, self.notes_ratio);
+                let enh = layout::edit_notes_h(h, self.notes_ratio);
                 let vis = self.deck.is_some() && self.page == Page::Deck && !self.covered();
-                v.push((Slot::Preview, self.main, layout::deck_preview(w, h, self.side), vis, self.file(self.idx), self.file(self.idx + 1), 0, none(), String::new()));
+                v.push((Slot::Preview, self.main, layout::deck_preview(w, h, self.side, lw, nh), vis, self.file(self.idx), self.file(self.idx + 1), 0, none(), String::new()));
                 let evis = self.deck.is_some() && self.page == Page::Edit && !self.covered();
-                v.push((Slot::Edit, self.main, layout::edit_view(w, h, self.side, self.ed.right == RightTab::Props), evis, None, None, 0, none(), String::new()));
+                v.push((Slot::Edit, self.main, layout::edit_view(w, h, self.side, self.ed.right == RightTab::Props, elw, erw, enh), evis, None, None, 0, none(), String::new()));
                 for s in [Slot::Cur, Slot::Next] { v.push((s, self.main, R { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, false, None, None, 0, none(), String::new())) }
             }
             Some(s) => {
@@ -444,6 +476,7 @@ impl App {
         let clear_ink = self.showing.as_ref().map(|s| s.show.clear_ink).unwrap_or(0);
         let overlay = self.overlay_json();
         let draw_mode = self.showing.as_ref().map(|s| (match s.show.draw { Some(present::Draw::Laser) => "laser", Some(present::Draw::Pen) => "pen", None => "" }.to_string(), s.show.draw_color.clone())).unwrap_or_default();
+        let interact = self.showing.as_ref().is_some_and(|s| s.show.interact);
         for (slot, win, r, vis, file, pre, step, cover, jump) in self.wanted() {
             let k = self.scales.get(&win).copied().unwrap_or(1.0);
             let r = R { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k };
@@ -472,6 +505,10 @@ impl App {
                 if (slot == Slot::Audience || slot == Slot::Cur) && st.replay != replay { st.replay = replay; js.push(web::call("replay", &[])) }
                 if slot == Slot::Audience && st.overlay.as_ref() != Some(&overlay) { js.push(web::call("overlay", &[overlay.clone().into()])); st.overlay = Some(overlay.clone()); }
                 if slot == Slot::Cur && st.draw_mode.as_ref() != Some(&draw_mode) { js.push(web::call("draw_mode", &[draw_mode.0.clone().into(), draw_mode.1.clone().into()])); st.draw_mode = Some(draw_mode.clone()); }
+                if (slot == Slot::Audience || slot == Slot::Cur) && st.interact != Some(interact) {
+                    st.interact = Some(interact);
+                    js.push(web::call("set_interact", &[interact.into()]));
+                }
                 if (slot == Slot::Audience || slot == Slot::Cur) && st.clear_ink != clear_ink {
                     st.clear_ink = clear_ink;
                     if slot == Slot::Cur { js.push(web::call("clear_ink", &[])) } else { js.push(web::call("draw", &[r#"{"type":"clear"}"#.into()])) }
@@ -518,7 +555,16 @@ impl App {
                 self.deck = Some(d);
                 self.deck_path = Some(p);
                 self.idx = 0;
+                self.multi_slides.clear();
+                self.select_anchor = None;
                 self.page = Page::Deck;
+                if let Some(fonts) = deck::read_deck_fonts(&self.deck.as_ref().unwrap().root) {
+                    if let Some(ws) = fonts.get("warnings").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
+                        let first = ws[0].as_str().unwrap_or("");
+                        let extra = if ws.len() > 1 { format!(" (+{} lưu ý khác)", ws.len() - 1) } else { String::new() };
+                        self.toast(format!("Lưu ý font: {first}{extra} — mở Trợ lý AI để chuyển đổi đồng bộ."));
+                    }
+                }
                 self.refresh_library();
                 self.reset_views();
                 let mut t = Vec::new();
@@ -721,9 +767,18 @@ impl App {
         let mut args = serde_json::json!({"text": text.trim(), "accountId": self.ai.account, "files": self.ai.files});
         if !fresh && self.page == Page::Edit && self.ai.auto {
             args["slide"] = serde_json::json!(self.idx);
-            args["pages"] = serde_json::json!([self.idx]);
+            if !self.multi_slides.is_empty() {
+                let pages: Vec<usize> = self.multi_slides.iter().copied().collect();
+                args["pages"] = serde_json::json!(pages);
+            } else {
+                args["pages"] = serde_json::json!([self.idx]);
+            }
+        }
+        if !self.ai.picked_skills.is_empty() {
+            args["skills"] = serde_json::json!(self.ai.picked_skills);
         }
         self.ai.files.clear();
+        self.ai.picked_skills.clear();
         self.ai.input = text_editor::Content::new();
         self.ai_call(if fresh { "newDeck" } else { "send" }, vec![args])
     }
@@ -742,6 +797,8 @@ impl App {
                     self.thumbs = vec![None; nd.slides.len()];
                     self.start_thumbs(&nd);
                     self.idx = self.idx.min(nd.slides.len().saturating_sub(1));
+                    let n_slides = nd.slides.len();
+                    self.multi_slides.retain(|&k| k < n_slides);
                     self.deck = Some(nd);
                     if let Some(st) = self.views.get_mut(&Slot::Preview) { st.file = None; st.prefetch = None; }
                 }
@@ -979,6 +1036,8 @@ impl App {
         if self.guide.is_some() {
             return match name { "ArrowRight" => self.update(Msg::Guide(Guide::Go(1))), "ArrowLeft" => self.update(Msg::Guide(Guide::Go(-1))), "Escape" => self.update(Msg::Guide(Guide::Close)), _ => Task::none() };
         }
+        if name == "Escape" && self.skills.open { return self.update(Msg::Skill(crate::ui::skills::SkillMsg::Close)) }
+        if name == "Escape" && self.spell.open { return self.update(Msg::Spell(crate::ui::diff_review::SpellMsg::Close)) }
         if name == "Escape" && self.ai.conn.open { return self.update(Msg::Ac(Ac::Close)) }
         if name == "Escape" && self.menu.is_some() { self.menu = None; return self.sync() }
         if self.showing.is_some() {
@@ -1012,11 +1071,32 @@ impl App {
             Some("key") => self.key(v["key"].as_str().unwrap_or(""), v["mods"].as_bool().unwrap_or(false)),
             Some("steps") if slot == Slot::Audience => self.show_cmd(Cmd::StepTotal(v["n"].as_u64().unwrap_or(0) as u32)),
             Some("nav") if slot == Slot::Audience || slot == Slot::Cur => self.show_cmd(if v["delta"].as_f64().unwrap_or(1.0) < 0.0 { Cmd::Prev } else { Cmd::Next }),
-            Some("click") => match slot {
-                Slot::Audience => self.show_cmd(if v["button"].as_u64() == Some(2) { Cmd::Prev } else { Cmd::Next }),
-                Slot::Cur if self.showing.as_ref().is_some_and(|s| s.show.draw.is_none()) && v["button"].as_u64() == Some(0) => self.show_cmd(Cmd::Next),
-                _ => Task::none(),
-            },
+            Some("click") => {
+                if self.showing.as_ref().is_some_and(|s| s.show.interact) {
+                    return Task::none();
+                }
+                match slot {
+                    Slot::Audience => self.show_cmd(if v["button"].as_u64() == Some(2) { Cmd::Prev } else { Cmd::Next }),
+                    Slot::Cur if self.showing.as_ref().is_some_and(|s| s.show.draw.is_none()) && v["button"].as_u64() == Some(0) => self.show_cmd(Cmd::Next),
+                    _ => Task::none(),
+                }
+            }
+            Some("media") => {
+                let idx = v["idx"].as_u64().unwrap_or(0);
+                let act = v["act"].as_str().unwrap_or("");
+                let t = v["t"].as_f64().unwrap_or(0.0);
+                if let Some(s) = &self.showing {
+                    if !act.is_empty() {
+                        let js = web::call("sync_media", &[idx.into(), act.into(), t.into()]);
+                        if slot == Slot::Cur {
+                            return web::with(s.audience, Slot::Audience, Msg::Ignore, move |w| { let _ = w.evaluate_script(&js); });
+                        } else if slot == Slot::Audience {
+                            return web::with(self.main, Slot::Cur, Msg::Ignore, move |w| { let _ = w.evaluate_script(&js); });
+                        }
+                    }
+                }
+                Task::none()
+            }
             Some("dblclick") if slot == Slot::Preview => self.start(self.idx),
             Some("draw") if slot == Slot::Cur => {
                 // nét vẽ của diễn giả → màn chiếu + điện thoại (không gửi lại cho chính màn người trình bày)
@@ -1035,7 +1115,7 @@ impl App {
 
     pub fn update(&mut self, m: Msg) -> Task<Msg> {
         match m {
-            Msg::MainOpened(_) => { self.main_ready = true; self.sync() }
+            Msg::MainOpened => { self.main_ready = true; self.sync() }
             Msg::Scale(id, k, size) => {
                 self.scales.insert(id, k);
                 if id == self.main { self.size = size } else if let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) { s.audience_size = size }
@@ -1064,7 +1144,7 @@ impl App {
             Msg::CloseRequested(id) if id == self.main => { web::drop_all(); iced::exit() }
             Msg::CloseRequested(id) => if self.showing.as_ref().is_some_and(|s| s.audience == id) { self.end_show() } else { window::close(id) },
             Msg::CloseAudience(id) => window::close(id),
-            Msg::Closed(_) | Msg::Ignore => Task::none(),
+            Msg::Ignore => Task::none(),
             Msg::Tick => self.tick(),
             Msg::Key(k, mods) => match key_name(&k) {
                 Some(n) => {
@@ -1094,7 +1174,22 @@ impl App {
             Msg::ToggleSide => { self.side = !self.side; self.prefs.set_bool("noSide", !self.side); self.save_prefs(); self.sync() }
             Msg::PickFolder => { self.menu = None; Task::batch([self.sync(), Task::perform(async { rfd::AsyncFileDialog::new().set_title("Mở thư mục bộ slide").pick_folder().await.map(|h| h.path().to_path_buf()) }, Msg::Picked)]) }
             Msg::PickFile => { self.menu = None; Task::batch([self.sync(), Task::perform(async {
-                rfd::AsyncFileDialog::new().set_title("Mở bộ slide").add_filter("Gói slide (.zip, .hpdeck)", &["zip", "hpdeck"]).pick_file().await.map(|h| h.path().to_path_buf())
+                rfd::AsyncFileDialog::new()
+                    .set_title("Mở gói slide hoặc PowerPoint")
+                    .add_filter("Tất cả hỗ trợ (.zip, .hpdeck, .pptx, .ppt, .odp)", &["zip", "hpdeck", "pptx", "ppt", "odp"])
+                    .add_filter("Gói slide OpenDeck (.zip, .hpdeck)", &["zip", "hpdeck"])
+                    .add_filter("PowerPoint / Google Slides (.pptx, .ppt, .odp)", &["pptx", "ppt", "odp"])
+                    .pick_file()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            }, Msg::Picked)]) }
+            Msg::PickPowerPoint => { self.menu = None; Task::batch([self.sync(), Task::perform(async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Nhập PowerPoint / Google Slides (.pptx, .ppt, .odp)")
+                    .add_filter("PowerPoint / Google Slides (.pptx, .ppt, .odp)", &["pptx", "ppt", "odp"])
+                    .pick_file()
+                    .await
+                    .map(|h| h.path().to_path_buf())
             }, Msg::Picked)]) }
             Msg::Picked(Some(p)) => self.open(p),
             Msg::Picked(None) => Task::none(),
@@ -1155,13 +1250,33 @@ impl App {
                 }
                 Task::none()
             }
-            Msg::VideoOpen(p) | Msg::VideoReveal(p) => { if let Err(e) = open::that_detached(&p) { self.toast(format!("Không mở được: {e}")) } Task::none() }
+            Msg::VideoOpen(p) => { if let Err(e) = open::that_detached(&p) { self.toast(format!("Không mở được: {e}")) } Task::none() }
             Msg::DrawColor(c) => { if let Some(s) = self.showing.as_mut() { s.show.draw_color = c } self.sync() }
             Msg::Toast(t) => { self.toast(t); Task::none() }
             Msg::Soon(what) => { self.menu = None; self.toast(format!("{what}: đang chuyển sang bản Rust, sắp có.")); self.sync() }
             Msg::Select(i) => {
                 let last = self.deck.as_ref().map(|d| d.slides.len().saturating_sub(1)).unwrap_or(0);
-                self.idx = i.min(last);
+                let target = i.min(last);
+                if self.shift {
+                    let anc = self.select_anchor.unwrap_or(self.idx).min(last);
+                    let (lo, hi) = if anc <= target { (anc, target) } else { (target, anc) };
+                    for k in lo..=hi {
+                        self.multi_slides.insert(k);
+                    }
+                    self.select_anchor = Some(anc);
+                } else if self.ctrl {
+                    if self.multi_slides.is_empty() && target != self.idx {
+                        self.multi_slides.insert(self.idx);
+                        self.multi_slides.insert(target);
+                    } else if !self.multi_slides.remove(&target) {
+                        self.multi_slides.insert(target);
+                    }
+                    self.select_anchor = Some(target);
+                } else {
+                    self.multi_slides.clear();
+                    self.select_anchor = Some(target);
+                }
+                self.idx = target;
                 if self.page == Page::Edit { return Task::batch([self.edit_load(""), self.sync()]) }
                 self.sync()
             }
@@ -1179,6 +1294,47 @@ impl App {
                 Task::batch([self.show_cmd(Cmd::TimerTarget(m * 60)), self.sync()])
             }
             Msg::NotesSize(d) => { self.notes_size = (self.notes_size + d).clamp(14.0, 48.0); self.prefs.set_notes_size(self.notes_size); self.save_prefs(); Task::none() }
+            Msg::SplitStart(kind) => { self.drag_split = Some(kind); self.sync() }
+            Msg::SplitHover(kind) => { self.hover_split = kind; Task::none() }
+            Msg::CursorMove(pt) => {
+                if let Some(kind) = self.drag_split {
+                    let (w, h) = (self.size.width.max(1.0), self.size.height.max(1.0));
+                    match kind {
+                        DragSplit::DeckLeft => {
+                            self.deck_left_ratio = ((pt.x - layout::RAIL) / w).clamp(layout::MIN_DECK_LEFT_RATIO, layout::MAX_DECK_LEFT_RATIO);
+                        }
+                        DragSplit::EditLeft => {
+                            self.edit_left_ratio = (pt.x / w).clamp(layout::MIN_EDIT_LEFT_RATIO, layout::MAX_EDIT_LEFT_RATIO);
+                        }
+                        DragSplit::EditRight => {
+                            self.edit_right_ratio = ((w - pt.x) / w).clamp(layout::MIN_EDIT_RIGHT_RATIO, layout::MAX_EDIT_RIGHT_RATIO);
+                        }
+                        DragSplit::Notes => {
+                            let bottom_pad = if self.page == Page::Edit { layout::EDIT_STATUS } else { 0.0 };
+                            self.notes_ratio = ((h - bottom_pad - pt.y) / h).clamp(layout::MIN_NOTES_RATIO, layout::MAX_NOTES_RATIO);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Msg::MouseDown(id) => {
+                if id == self.main && !self.views.is_empty() {
+                    return web::focus_host(self.main, Msg::Ignore);
+                }
+                Task::none()
+            }
+            Msg::MouseUp => {
+                self.spell.drag_pick = None;
+                if self.drag_split.take().is_some() {
+                    self.prefs.set_notes_ratio(self.notes_ratio);
+                    self.prefs.set_deck_left_ratio(self.deck_left_ratio);
+                    self.prefs.set_edit_left_ratio(self.edit_left_ratio);
+                    self.prefs.set_edit_right_ratio(self.edit_right_ratio);
+                    self.save_prefs();
+                    return self.sync();
+                }
+                Task::none()
+            }
             Msg::Export(k) => {
                 self.menu = None;
                 if self.export.as_ref().is_some_and(|x| x.state == XState::Running) { return self.sync() }
@@ -1208,7 +1364,7 @@ impl App {
                 if let Err(e) = open::that_detached(&dir) { self.toast(format!("Không mở được thư mục: {e}")) }
                 Task::none()
             }
-            Msg::Mods(sh) => { self.shift = sh; Task::none() }
+            Msg::Mods { shift, ctrl } => { self.shift = shift; self.ctrl = ctrl; Task::none() }
             Msg::AiEv(Ai(e)) => self.ai_event(e),
             Msg::AiAccounts(v) => {
                 let list = v["list"].as_array().cloned().unwrap_or_default();
@@ -1235,7 +1391,11 @@ impl App {
                 if let text_editor::Action::Edit(text_editor::Edit::Enter) = &a {
                     if !self.shift { let t = self.ai.input.text(); return self.ai_send(t, false) }
                 }
+                let clicked = matches!(a, text_editor::Action::Click(_));
                 self.ai.input.perform(a);
+                if clicked && !self.views.is_empty() {
+                    return web::focus_host(self.main, Msg::Ignore);
+                }
                 Task::none()
             }
             Msg::AiSend => {
@@ -1243,8 +1403,10 @@ impl App {
                 if self.ai.running && t.trim().is_empty() && self.ai.files.is_empty() { self.ai.svc.stop(); return Task::none() }
                 self.ai_send(t, false)
             }
-            Msg::AiStop => { self.ai.svc.stop(); Task::none() }
             Msg::AiQuick(q) => { self.ai.auto = true; self.ai_send(q, false) }
+            Msg::Spell(m) => crate::ui::diff_review::update(self, m),
+            Msg::Skill(m) => crate::ui::skills::update(self, m),
+            Msg::ClearMultiSlides => { self.multi_slides.clear(); Task::none() }
             Msg::AiFiles => Task::perform(async {
                 rfd::AsyncFileDialog::new().set_title("Đính kèm").add_filter("Tài liệu, ảnh", &["pdf", "docx", "pptx", "xlsx", "txt", "md", "csv", "png", "jpg", "jpeg", "webp", "gif"])
                     .pick_files().await.map(|v| v.into_iter().map(|h| h.path().to_path_buf()).collect()).unwrap_or_default()
@@ -1335,7 +1497,9 @@ impl App {
             Msg::EditRight(t) => {
                 self.ed.right = t;
                 let show = t == RightTab::Props;
-                Task::batch([self.edit_js(web::call("edit_cmd", &["inspector".into(), serde_json::json!({"show": show}).to_string().into()])), self.sync()])
+                let mut tasks = vec![self.edit_js(web::call("edit_cmd", &["inspector".into(), serde_json::json!({"show": show}).to_string().into()])), self.sync()];
+                if !show { tasks.push(web::focus_host(self.main, Msg::Ignore)); }
+                Task::batch(tasks)
             }
             Msg::EditCmd(name, arg) => { self.menu = None; Task::batch([self.sync(), self.edit_js(web::call("edit_cmd", &[name.into(), arg.to_string().into()]))]) }
             Msg::SlideAct(act, i) => {
@@ -1356,6 +1520,8 @@ impl App {
                         if act == "del" { self.toast("Đã xoá slide (bản gốc nằm trong .hp-backup)") }
                         self.deck_from_editor();
                         if let Some(i) = r["select"].as_u64() { self.idx = i as usize }
+                        let n_slides = self.deck.as_ref().map(|d| d.slides.len()).unwrap_or(0);
+                        self.multi_slides.retain(|&k| k < n_slides);
                         self.ed.notes_file = None;
                         self.edit_load("")
                     }
@@ -1571,6 +1737,7 @@ impl App {
         }
         t.push(self.ac_poll());
         self.gamma_poll();
+        crate::ui::diff_review::tick_status(self);
         if self.ed.notes_at.is_some_and(|at| at.elapsed() > Duration::from_millis(800)) { self.save_notes() }
         if self.ed.saved.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) { self.ed.saved = None }
         // "Đã xuất xong" tự đóng sau 12 giây
@@ -1654,13 +1821,19 @@ impl App {
         Subscription::batch([
             iced::time::every(Duration::from_millis(16)).map(|_| Msg::Tick),
             window::resize_events().map(|(id, s)| Msg::Resized(id, s)),
-            window::close_events().map(Msg::Closed),
+            window::close_events().map(|_| Msg::Ignore),
             window::close_requests().map(Msg::CloseRequested),
             window::events().map(|(_, e)| match e { window::Event::FileDropped(p) => Msg::Dropped(p), _ => Msg::Ignore }),
             keyboard::listen().map(|e| match e {
                 keyboard::Event::KeyPressed { key, modifiers, .. } => Msg::Key(key, modifiers),
-                keyboard::Event::ModifiersChanged(m) => Msg::Mods(m.shift()),
+                keyboard::Event::ModifiersChanged(m) => Msg::Mods { shift: m.shift(), ctrl: m.control() || m.logo() },
                 _ => Msg::Ignore,
+            }),
+            iced::event::listen_with(|e, _status, id| match e {
+                iced::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Msg::CursorMove(position)),
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => Some(Msg::MouseDown(id)),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Msg::MouseUp),
+                _ => None,
             }),
         ])
     }

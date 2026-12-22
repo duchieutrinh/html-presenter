@@ -1,11 +1,11 @@
 //! Màn sửa slide (editor.html): cột trái Slide / Thành phần, khung sửa + bảng thuộc tính
 //! (webview `__od/edit.html`), khung lời đọc, thanh trạng thái. Thẻ "Trợ lý AI" dùng giao diện gốc.
 
-use super::deckview::thumb_face;
+use super::deckview::{drag_preview_stage, h_splitter, thumb_face, v_splitter};
 use super::icons as ic;
 use super::style::*;
-use crate::app::{App, LeftTab, Msg, RightTab};
-use crate::layout::{self, EDIT_NOTES, EDIT_STATUS, EDIT_TABS};
+use crate::app::{App, DragSplit, LeftTab, Msg, RightTab};
+use crate::layout::{self, EDIT_STATUS, EDIT_TABS};
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_editor, tooltip, Column, Space};
 use iced::{Alignment, Color, Element, Length};
 
@@ -39,16 +39,27 @@ fn small_icon<'a>(src: &'static str, tip: &'a str, m: Msg) -> Element<'a, Msg> {
 fn slide_list(a: &App) -> Element<'_, Msg> {
     let p = pal();
     let d = a.deck.as_ref().unwrap();
-    let w = layout::edit_left(a.size.width);
+    let w = layout::edit_left(a.size.width, a.edit_left_ratio);
     let tw = (w - 16.0 - 8.0 - 18.0 - 6.0 - 12.0).max(60.0);
     let mut list = Column::new().spacing(0).padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 8.0 });
     for i in 0..d.slides.len() {
         let cur = i == a.idx;
+        let multi = a.multi_slides.contains(&i);
         let item = row![
-            container(text(format!("{}", i + 1)).size(11).font(if cur { BOLD } else { UI }).color(if cur { p.acc } else { p.muted })).width(18).align_x(Alignment::End),
-            button(thumb_face(a, i, tw, false)).padding(1).style(thumb(cur)).on_press(Msg::Select(i)),
+            container(text(format!("{}", i + 1)).size(11).font(if cur || multi { BOLD } else { UI }).color(if cur || multi { p.acc } else { p.muted })).width(18).align_x(Alignment::End),
+            button(thumb_face(a, i, tw, false)).padding(1).style(thumb(cur || multi)).on_press(Msg::Select(i)),
         ].spacing(6);
         let mut st = iced::widget::stack![container(item).padding([5, 4])];
+        if multi {
+            st = st.push(
+                container(
+                    container(text("✓").size(10).font(BOLD).color(Color::WHITE))
+                        .center(16)
+                        .style(panel(p.acc, 999.0, None))
+                )
+                .padding(iced::Padding { top: 9.0, left: 32.0, bottom: 0.0, right: 0.0 }),
+            );
+        }
         if a.hover_strip == Some(i) {
             st = st.push(container(row![
                 small_icon(ic::VEDUP, "Nhân bản", Msg::SlideAct("dup", i)),
@@ -90,6 +101,7 @@ fn comp_list(a: &App) -> Element<'_, Msg> {
 
 fn notes(a: &App) -> Element<'_, Msg> {
     let p = pal();
+    let nh = layout::edit_notes_h(a.size.height, a.notes_ratio);
     let head = row![
         text("Lời đọc · ghi chú").size(13).font(SEMI).color(p.ink),
         text("Hiện trên màn người trình bày và dùng làm lời đọc khi tạo video").size(12).color(p.muted),
@@ -98,15 +110,15 @@ fn notes(a: &App) -> Element<'_, Msg> {
     ].spacing(10).align_y(Alignment::Center);
     let ed = text_editor(&a.ed.notes).placeholder("Viết điều bạn sẽ nói ở slide này…").on_action(Msg::NotesEdit).size(14.5).height(Length::Fill).padding([4, 0]).style(editor_plain);
     column![
-        container(Space::new()).height(1).width(Length::Fill).style(fill(p.tray_line)),
-        container(column![head, ed].spacing(6)).padding(iced::Padding { top: 9.0, right: 14.0, bottom: 10.0, left: 14.0 }).width(Length::Fill).height(Length::Fill).style(fill(p.tray)),
-    ].height(EDIT_NOTES).width(Length::Fill).into()
+        h_splitter(a, DragSplit::Notes, p.tray_line),
+        container(column![head, ed].spacing(6)).padding(iced::Padding { top: 6.0, right: 14.0, bottom: 10.0, left: 14.0 }).width(Length::Fill).height(Length::Fill).style(fill(p.tray)),
+    ].height(nh).width(Length::Fill).into()
 }
 
 pub fn view(a: &App) -> Element<'_, Msg> {
     let p = pal();
-    let lw = layout::edit_left(a.size.width);
-    let rw = layout::edit_right(a.size.width);
+    let lw = layout::edit_left(a.size.width, a.edit_left_ratio);
+    let rw = layout::edit_right(a.size.width, a.edit_right_ratio);
     let props = a.ed.right == RightTab::Props;
     let mut body = row![];
     if a.side {
@@ -115,18 +127,19 @@ pub fn view(a: &App) -> Element<'_, Msg> {
             if a.ed.left == LeftTab::Slides { slide_list(a) } else { comp_list(a) },
         ];
         body = body.push(row![
-            container(left).width(lw - 1.0).height(Length::Fill).style(fill(p.bg)),
-            container(Space::new()).width(1).height(Length::Fill).style(fill(p.line)),
+            container(left).width((lw - layout::SPLIT_HIT).max(80.0)).height(Length::Fill).style(fill(p.bg)),
+            v_splitter(a, DragSplit::EditLeft, p.line),
         ]);
     }
-    let right_tabs = || container(tabs(tab("Thuộc tính", props, Msg::EditRight(RightTab::Props)), tab("Trợ lý AI", !props, Msg::EditRight(RightTab::Ai)))).width(rw).style(fill(p.bg));
+    let right_tabs = || container(tabs(tab("Thuộc tính", props, Msg::EditRight(RightTab::Props)), tab("Trợ lý AI", !props, Msg::EditRight(RightTab::Ai)))).width((rw - layout::SPLIT_HIT).max(180.0)).style(fill(p.bg));
     let tabs_row = row![container(Space::new()).width(Length::Fill).height(EDIT_TABS).style(fill(p.stage)), right_tabs()];
     let center: Element<Msg> = if props {
-        column![tabs_row, container(Space::new()).width(Length::Fill).height(Length::Fill).style(fill(p.stage)), container(notes(a)).style(fill(p.stage))].into()
+        column![tabs_row, drag_preview_stage(a), container(notes(a)).style(fill(p.stage))].into()
     } else {
         row![
-            column![container(Space::new()).width(Length::Fill).height(EDIT_TABS).style(fill(p.stage)), container(Space::new()).width(Length::Fill).height(Length::Fill).style(fill(p.stage)), container(notes(a)).style(fill(p.stage))].width(Length::Fill),
-            column![right_tabs(), container(super::ai::chat(a)).width(rw).height(Length::Fill).style(fill(p.surface))].width(rw),
+            column![container(Space::new()).width(Length::Fill).height(EDIT_TABS).style(fill(p.stage)), drag_preview_stage(a), container(notes(a)).style(fill(p.stage))].width(Length::Fill),
+            v_splitter(a, DragSplit::EditRight, p.line),
+            column![right_tabs(), container(super::ai::chat(a)).width((rw - layout::SPLIT_HIT).max(180.0)).height(Length::Fill).style(fill(p.surface))].width((rw - layout::SPLIT_HIT).max(180.0)),
         ].into()
     };
     let saved = a.ed.saved.as_ref().map(|(t, _)| t.clone()).unwrap_or_default();

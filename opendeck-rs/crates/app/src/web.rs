@@ -89,7 +89,44 @@ fn respond(status: u16, ctype: &str, body: Cow<'static, [u8]>) -> http::Response
     http::Response::builder().status(status).header("content-type", ctype).header("cache-control", "no-store").body(body).unwrap()
 }
 
-fn serve(current: &Current, path: &str, query: Option<&str>) -> http::Response<Cow<'static, [u8]>> {
+/// Phân tích header HTTP `Range: bytes=...` cho `<video>`/`<audio>`.
+/// Trả về `Some((start, end))` bao gồm cả hai đầu; `None` nếu không hợp lệ hoặc ngoài phạm vi.
+pub fn parse_byte_range(hdr: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = hdr.trim().strip_prefix("bytes=")?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() {
+        let suffix = b.parse::<usize>().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        Some((start, total - 1))
+    } else {
+        let start = a.parse::<usize>().ok()?;
+        if start >= total {
+            return None;
+        }
+        let end = if b.is_empty() {
+            total - 1
+        } else {
+            b.parse::<usize>().ok()?.min(total - 1)
+        };
+        if start > end {
+            return None;
+        }
+        Some((start, end))
+    }
+}
+
+fn serve(current: &Current, path: &str, query: Option<&str>, range: Option<&str>) -> http::Response<Cow<'static, [u8]>> {
     match path {
         "/__od/bridge.js" => return respond(200, "text/javascript", Cow::Borrowed(BRIDGE_JS)),
         "/__od/bridge_bg.wasm" => return respond(200, "application/wasm", Cow::Borrowed(BRIDGE_WASM)),
@@ -111,7 +148,37 @@ fn serve(current: &Current, path: &str, query: Option<&str>) -> http::Response<C
         }
     }
     match resolve(&deck.root, path).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b))) {
-        Some((f, body)) => respond(200, mime(&f), Cow::Owned(body)),
+        Some((f, body)) => {
+            let ctype = mime(&f);
+            let total = body.len();
+            if let Some(r) = range {
+                return match parse_byte_range(r, total) {
+                    Some((start, end)) => http::Response::builder()
+                        .status(206)
+                        .header("content-type", ctype)
+                        .header("accept-ranges", "bytes")
+                        .header("content-range", format!("bytes {start}-{end}/{total}"))
+                        .header("content-length", (end - start + 1).to_string())
+                        .header("cache-control", "no-store")
+                        .body(Cow::Owned(body[start..=end].to_vec()))
+                        .unwrap(),
+                    None => http::Response::builder()
+                        .status(416)
+                        .header("content-range", format!("bytes */{total}"))
+                        .header("cache-control", "no-store")
+                        .body(Cow::Borrowed(&b""[..]))
+                        .unwrap(),
+                };
+            }
+            http::Response::builder()
+                .status(200)
+                .header("content-type", ctype)
+                .header("accept-ranges", "bytes")
+                .header("content-length", total.to_string())
+                .header("cache-control", "no-store")
+                .body(Cow::Owned(body))
+                .unwrap()
+        }
         None => respond(404, "text/plain", Cow::Borrowed(b"")),
     }
 }
@@ -144,13 +211,18 @@ pub fn create<M: Send + 'static>(id: window::Id, slot: Slot, current: Current, t
     window::run(id, move |w| {
         let bg = match slot { Slot::Preview => (0xec, 0xee, 0xf1, 255), Slot::Audience => (0, 0, 0, 255), Slot::Edit => (0xec, 0xee, 0xf1, 255), _ => (0x1b, 0x1b, 0x1b, 255) };
         let build = |b: WebViewBuilder<'_>| {
-            b.with_custom_protocol("deck".into(), move |_id, req| serve(&current, req.uri().path(), req.uri().query()))
+            b.with_custom_protocol("deck".into(), move |_id, req| {
+                let range = req.headers().get("range").and_then(|v| v.to_str().ok());
+                serve(&current, req.uri().path(), req.uri().query(), range)
+            })
                 .with_initialization_script(&init)
                 .with_ipc_handler(move |req| { let _ = tx.send((slot, req.body().clone())); })
                 .with_background_color(bg)
                 .with_url(&url)
                 .with_bounds(rect(r))
                 .with_visible(visible)
+                .with_autoplay(true)
+                .with_focused(false)
                 .build_as_child(&H(w))
         };
         #[cfg(target_os = "windows")]
@@ -172,6 +244,21 @@ pub fn create<M: Send + 'static>(id: window::Id, slot: Slot, current: Current, t
 /// Chạy `f` với webview của `slot` (nếu có) trong cửa sổ `id`.
 pub fn with<M: Send + 'static>(id: window::Id, slot: Slot, done: M, f: impl FnOnce(&WebView) + Send + 'static) -> Task<M> {
     window::run(id, move |_| { VIEWS.with(|m| { if let Some(v) = m.borrow().get(&slot) { f(v) } }); done })
+}
+
+/// Trả quyền nhận bàn phím (Win32 `SetFocus`) từ WebView2 con về cửa sổ Iced chính.
+/// `winit` không tự gọi `SetFocus` khi `WM_LBUTTONDOWN` vào vùng Iced nếu một WebView2 con đang giữ focus,
+/// khiến ô nhập Iced vẫn hiện dấu nháy `|` nhưng không nhận phím gõ.
+pub fn focus_host<M: Send + 'static>(id: window::Id, done: M) -> Task<M> {
+    window::run(id, move |_| {
+        VIEWS.with(|m| {
+            let map = m.borrow();
+            if let Some(v) = [Slot::Edit, Slot::Preview, Slot::Cur, Slot::Next].iter().find_map(|s| map.get(s)) {
+                let _ = v.focus_parent();
+            }
+        });
+        done
+    })
 }
 
 /// Gọi một hàm của sân khấu: `__od.<name>(args...)`; tham số đã mã hoá JSON.
@@ -227,5 +314,18 @@ mod tests {
         } else {
             assert_eq!(deck_origin(), "deck://localhost");
         }
+    }
+
+    #[test]
+    fn parse_byte_range_cases() {
+        assert_eq!(parse_byte_range("bytes=0-", 100), Some((0, 99)));
+        assert_eq!(parse_byte_range("bytes=10-19", 100), Some((10, 19)));
+        assert_eq!(parse_byte_range("bytes=-5", 100), Some((95, 99)));
+        assert_eq!(parse_byte_range("bytes=0-9999", 100), Some((0, 99)));
+        assert_eq!(parse_byte_range("bytes=100-", 100), None);
+        assert_eq!(parse_byte_range("bytes=0-1, 2-3", 100), None);
+        assert_eq!(parse_byte_range("bytes=0-10", 0), None);
+        assert_eq!(parse_byte_range("bytes=20-10", 100), None);
+        assert_eq!(parse_byte_range("bytes=-0", 100), None);
     }
 }

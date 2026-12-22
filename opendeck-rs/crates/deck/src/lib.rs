@@ -6,11 +6,13 @@ use std::path::{Component, Path, PathBuf};
 
 mod literal;
 mod package;
+mod pptx;
 mod text;
 pub use text::{extract_notes, extract_title, html_to_text};
 pub mod recent;
 pub use literal::parse_literal;
 pub use package::{extract_zip, is_package_file, open_package, MAX_BYTES, MAX_FILES};
+pub use pptx::{import_legacy_via_soffice, import_pptx, is_office_slide_file, is_pptx_file};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeckError {
@@ -193,6 +195,12 @@ pub fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
+pub fn read_deck_fonts(root: &Path) -> Option<Value> {
+    let raw = std::fs::read_to_string(root.join("deck.json")).ok()?;
+    let j: Value = serde_json::from_str(&raw).ok()?;
+    j.get("fonts").cloned()
+}
+
 pub fn mime(path: &Path) -> &'static str {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
@@ -209,8 +217,14 @@ pub fn mime(path: &Path) -> &'static str {
         "woff" => "font/woff",
         "ttf" => "font/ttf",
         "wasm" => "application/wasm",
-        "mp4" => "video/mp4",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogg" | "ogv" => "video/ogg",
         "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
         _ => "application/octet-stream",
     }
 }

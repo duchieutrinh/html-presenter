@@ -1,7 +1,7 @@
 //! Màu, cỡ, 5 theme sáng/tối (paper, ocean, emerald, midnight, sunset) và kiểu nút
 //! lấy theo CSS của bản Electron (`app.css`, `header.css`, `home.css`, `presenter.css`).
 
-use iced::widget::{button, container, svg, text_editor, text_input};
+use iced::widget::{button, container, overlay, svg, text_editor, text_input};
 use iced::{border, Background, Border, Color, Font, Shadow, Theme, Vector};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -65,6 +65,7 @@ impl ThemeId {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
+    #[allow(dead_code)]
     pub id: ThemeId,
     pub name: &'static str,
     pub desc: &'static str,
@@ -512,6 +513,23 @@ pub fn tip_box() -> impl Fn(&Theme) -> container::Style {
             border: Border { radius: 6.0.into(), width: if p.dark { 1.0 } else { 0.0 }, color: p.line2 },
             ..Default::default()
         }
+    }
+}
+
+/// Kiểu menu thả xuống của `pick_list` đồng bộ 5 theme sáng/tối, bo góc mềm và có bóng.
+pub fn menu_style(_t: &Theme) -> overlay::menu::Style {
+    let p = pal();
+    overlay::menu::Style {
+        background: Background::Color(p.surface),
+        border: Border { color: p.line2, width: 1.0, radius: 10.0.into() },
+        text_color: p.ink,
+        selected_text_color: p.acc,
+        selected_background: Background::Color(p.acc_soft),
+        shadow: Shadow {
+            color: rgba(0x000000, if p.dark { 0.42 } else { 0.14 }),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
+        },
     }
 }
 

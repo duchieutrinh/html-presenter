@@ -10,10 +10,16 @@ use serde_json;
 use iced::{Alignment, Border, Element, Length, Padding};
 
 fn icon_btn<'a>(src: &'static str, tip: &'a str, m: Option<Msg>) -> Element<'a, Msg> {
+    icon_btn_pos(src, tip, m, tooltip::Position::Right)
+}
+
+fn icon_btn_pos<'a>(src: &'static str, tip: &'a str, m: Option<Msg>, pos: tooltip::Position) -> Element<'a, Msg> {
     let p = pal();
     let b = button(icon(src, 18.0, if m.is_some() { p.ico } else { p.line2 })).padding([5, 7]).style(flat);
     let b = match m { Some(m) => b.on_press(m), None => b };
-    tooltip(b, container(text(tip).size(12)).padding([4, 8]).style(tip_box()), tooltip::Position::Bottom).into()
+    // Thanh header cao 36px nằm sát WebView2 (Slot::Preview / Slot::Edit):
+    // đặt Position::Right/Left giữ tooltip gọn bên trong dải 36px, tránh bị HWND con che mất.
+    tooltip(b, container(text(tip).size(12)).padding([3, 8]).style(tip_box()), pos).padding(0.0).gap(6.0).into()
 }
 
 /// Kéo header để di chuyển cửa sổ, bấm đúp để phóng to/thu lại.
@@ -74,8 +80,8 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
         menu_btn("Xem", Msg::Menu(Some(Menu::EView)), a.menu == Some(Menu::EView)),
         menu_btn("Xuất", Msg::Menu(Some(Menu::Export)), a.menu == Some(Menu::Export)),
     ].spacing(6).align_y(Alignment::Center);
-    let undo = icon_btn(ic::BUNDO, "Hoàn tác (Ctrl/⌘Z)", a.ed.undo.then(|| Msg::EditCmd("undo", serde_json::Value::Null)));
-    let redo = icon_btn(ic::BREDO, "Làm lại (Ctrl/⌘⇧Z)", a.ed.redo.then(|| Msg::EditCmd("redo", serde_json::Value::Null)));
+    let undo = icon_btn_pos(ic::BUNDO, "Hoàn tác (Ctrl/⌘Z)", a.ed.undo.then(|| Msg::EditCmd("undo", serde_json::Value::Null)), tooltip::Position::Left);
+    let redo = icon_btn_pos(ic::BREDO, "Làm lại (Ctrl/⌘⇧Z)", a.ed.redo.then(|| Msg::EditCmd("redo", serde_json::Value::Null)), tooltip::Position::Left);
     let right = row![
         undo, redo, Space::new().width(6),
         theme_btn(a), Space::new().width(6),
@@ -194,8 +200,9 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
     let m = a.menu?;
     let (x, body): (f32, Column<Msg>) = match m {
         Menu::File => (190.0, column![
-            item(Some(ic::BOPEN), "Mở bộ slide…", Some("Ctrl O"), Msg::PickFolder),
-            item(Some(ic::BZIP), "Mở file .zip…", None, Msg::PickFile),
+            item(Some(ic::BOPEN), "Mở thư mục gói slide…", Some("Ctrl O"), Msg::PickFolder),
+            item(Some(ic::BZIP), "Mở gói .zip / .hpdeck / .pptx…", None, Msg::PickFile),
+            item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
             sep(),
             item(None, "Mở thư mục gói", None, Msg::RevealDeck),
             item(None, "Tải lại gói", Some("Ctrl R"), Msg::ReloadDeck),
@@ -220,6 +227,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
         Menu::Theme => return theme_menu(a),
         Menu::EFile => (190.0, column![
             item(Some(ic::BZIP), "Lưu gói .zip", Some("Mở lại để sửa tiếp"), Msg::SaveZip),
+            item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
             sep(),
             item(Some(ic::MHOME), "Về màn chính", None, Msg::Page(Page::Deck)),
         ]),

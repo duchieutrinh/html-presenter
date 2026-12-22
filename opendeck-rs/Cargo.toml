@@ -4,7 +4,6 @@ members = ["crates/deck", "crates/present", "crates/app", "crates/bridge", "crat
 
 [workspace.package]
 edition = "2021"
-license = "UNLICENSED"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
