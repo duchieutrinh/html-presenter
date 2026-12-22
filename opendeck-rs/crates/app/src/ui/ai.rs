@@ -470,12 +470,45 @@ fn slash_query(t: &str) -> Option<&str> {
     None
 }
 
+/// Thanh gợi ý gọn (không làm phiền) khi lượt AI vừa tạo/sửa xuất hiện khối HTML đẹp hoặc SVG mới.
+fn vault_ai_banner(a: &App) -> Option<Element<'_, Msg>> {
+    let n = a.vault.ai_banner_count();
+    if n == 0 || a.vault.ai_banner_dismissed {
+        return None;
+    }
+    let p = pal();
+    Some(
+        container(
+            row![
+                text(format!("Phát hiện {n} khối HTML / SVG đẹp từ AI")).size(11.5).font(SEMI).color(p.ink).width(Length::Fill),
+                button(text("Chọn lưu Kho").size(11.0).font(SEMI).color(p.acc))
+                    .padding([3, 8])
+                    .style(outline)
+                    .on_press(Msg::Vault(crate::ui::vault::VaultMsg::OpenSuggest(crate::ui::vault::SuggestSource::AiTurn))),
+                button(text("×").size(12.5).color(p.muted2))
+                    .padding([1, 5])
+                    .style(flat)
+                    .on_press(Msg::Vault(crate::ui::vault::VaultMsg::DismissAiBanner)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(panel(p.acc_soft, 8.0, Some(p.acc)))
+        .into(),
+    )
+}
+
 pub fn chat(a: &App) -> Element<'_, Msg> {
     let mut c = Column::new().height(Length::Fill);
     c = c.push(spell_card(a));
     if let Some(ch) = chats(a) { c = c.push(ch) }
     if let Some(m) = memory(a) { c = c.push(m) }
     c = c.push(container(log(a)).height(Length::Fill));
+    if let Some(vb) = vault_ai_banner(a) {
+        c = c.push(container(vb).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 6.0, left: 10.0 }));
+    }
     c = c.push(input_box(a));
     c.into()
 }

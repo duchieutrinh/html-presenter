@@ -792,8 +792,20 @@ impl App {
 
     fn ai_event(&mut self, e: ai::AiEvent) -> Task<Msg> {
         match e {
-            ai::AiEvent::Ui(u) => { if let Some(t) = self.ai.on_ui(&u) { self.toast(t) } Task::none() }
-            ai::AiEvent::Changed(_files) => {
+            ai::AiEvent::Ui(u) => {
+                match &u {
+                    ai::UiEvent::Running { on: true } => crate::ui::vault::reset_ai_turn(self),
+                    ai::UiEvent::Running { on: false } => crate::ui::vault::refresh_ai_suggestions(self),
+                    _ => {}
+                }
+                if let Some(t) = self.ai.on_ui(&u) { self.toast(t) }
+                Task::none()
+            }
+            ai::AiEvent::Changed(files) => {
+                // Nếu đang chạy lượt AI (gồm cả tạo bộ mới bằng create_deck), ghi nhận file để gợi ý HTML/SVG đẹp (0 token)
+                if self.ai.running {
+                    crate::ui::vault::scan_ai_changed(self, &files);
+                }
                 // trợ lý đã sửa file: đọc lại bộ slide, ảnh nhỏ, khung sửa
                 let Some(d) = self.deck.clone() else { return Task::none() };
                 if let Ok(mut g) = web::EDITOR.lock() { if let Some(e) = g.as_mut() { let _ = e.reload(); } }

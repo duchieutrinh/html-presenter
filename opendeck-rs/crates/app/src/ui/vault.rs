@@ -5,16 +5,34 @@
 
 use super::style::*;
 use crate::app::{App, Msg, Page};
+use ai::DeckOps;
 use deck::vault::{self, Vault, VaultItem, VaultKind, DEFAULT_TAGS};
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, stack, svg, text, text_editor, text_input, Column, Row, Space};
+use iced::widget::{button, checkbox, column, container, image, mouse_area, row, scrollable, stack, svg, text, text_editor, text_input, Column, Row, Space};
 use iced::{Alignment, Border, Color, ContentFit, Element, Length};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VaultTab {
+    #[default]
+    Library,
+    Suggest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SuggestSource {
+    #[default]
+    CurrentSlide,
+    WholeDeck,
+    AiTurn,
+}
 
 #[derive(Debug, Clone)]
 pub enum VaultMsg {
     Open,
+    OpenSuggest(SuggestSource),
     Close,
+    Tab(VaultTab),
     Search(String),
     FilterKind(Option<VaultKind>),
     FilterTag(Option<String>),
@@ -37,6 +55,15 @@ pub enum VaultMsg {
     ExportPackTo(Option<PathBuf>),
     ImportPack,
     ImportPackFrom(Option<PathBuf>),
+    // Đề xuất từ slide / lượt AI (0 token)
+    Scan(SuggestSource),
+    ToggleSuggest(String, bool),
+    SuggestAll(bool),
+    SuggestName(String, String),
+    SaveSuggestion(String),
+    SaveSelectedSuggestions,
+    EditSuggestionCode(String),
+    DismissAiBanner,
 }
 
 pub struct VaultForm {
@@ -50,6 +77,7 @@ pub struct VaultForm {
 
 pub struct VaultState {
     pub open: bool,
+    pub tab: VaultTab,
     pub items: Vec<VaultItem>,
     pub tags: Vec<String>,
     pub search: String,
@@ -62,12 +90,23 @@ pub struct VaultState {
     /// Cache ảnh xem trước SVG/PNG/JPG/WebP theo `id` (siêu nhẹ, không cần WebView2).
     svg_cache: HashMap<String, svg::Handle>,
     img_cache: HashMap<String, image::Handle>,
+    // Đề xuất từ slide đang mở / cả bộ / lượt AI
+    pub suggest_src: SuggestSource,
+    pub suggestions: Vec<ai::vault_suggest::VaultSuggestion>,
+    pub suggest_checked: HashSet<String>,
+    pub suggest_names: HashMap<String, String>,
+    suggest_svg_cache: HashMap<String, svg::Handle>,
+    /// Đề xuất riêng tích luỹ từ lượt AI vừa tạo/sửa slide
+    pub ai_changed_files: Vec<PathBuf>,
+    pub ai_suggestions: Vec<ai::vault_suggest::VaultSuggestion>,
+    pub ai_banner_dismissed: bool,
 }
 
 impl Default for VaultState {
     fn default() -> Self {
         Self {
             open: false,
+            tab: VaultTab::Library,
             items: Vec::new(),
             tags: DEFAULT_TAGS.iter().map(|t| (*t).to_string()).collect(),
             search: String::new(),
@@ -79,11 +118,35 @@ impl Default for VaultState {
             error: None,
             svg_cache: HashMap::new(),
             img_cache: HashMap::new(),
+            suggest_src: SuggestSource::CurrentSlide,
+            suggestions: Vec::new(),
+            suggest_checked: HashSet::new(),
+            suggest_names: HashMap::new(),
+            suggest_svg_cache: HashMap::new(),
+            ai_changed_files: Vec::new(),
+            ai_suggestions: Vec::new(),
+            ai_banner_dismissed: false,
         }
     }
 }
 
 impl VaultState {
+    pub fn ai_banner_count(&self) -> usize {
+        self.ai_suggestions.iter().filter(|s| !s.already_in_vault).count()
+    }
+
+    fn rebuild_suggest_caches(&mut self) {
+        self.suggest_svg_cache.clear();
+        self.suggest_names.clear();
+        self.suggest_checked.retain(|k| self.suggestions.iter().any(|s| &s.key == k && !s.already_in_vault));
+        for s in &self.suggestions {
+            self.suggest_names.insert(s.key.clone(), s.name.clone());
+            if s.kind == VaultKind::Svg {
+                self.suggest_svg_cache.insert(s.key.clone(), svg::Handle::from_memory(s.content.as_bytes().to_vec()));
+            }
+        }
+    }
+
     pub fn refresh(&mut self, data_dir: &std::path::Path) {
         let v = Vault::new(data_dir);
         self.items = v.list();
@@ -147,11 +210,34 @@ pub fn update(a: &mut App, msg: VaultMsg) -> iced::Task<Msg> {
         VaultMsg::Open => {
             a.menu = None;
             a.vault.open = true;
+            a.vault.tab = VaultTab::Library;
             a.vault.error = None;
             a.vault.status = None;
             a.vault.del_sure = None;
             a.vault.refresh(&a.dirs.data);
             a.sync()
+        }
+        VaultMsg::OpenSuggest(src) => {
+            a.menu = None;
+            a.vault.open = true;
+            a.vault.tab = VaultTab::Suggest;
+            a.vault.form = None;
+            a.vault.error = None;
+            a.vault.status = None;
+            a.vault.del_sure = None;
+            a.vault.refresh(&a.dirs.data);
+            run_scan(a, src);
+            a.sync()
+        }
+        VaultMsg::Tab(t) => {
+            a.vault.tab = t;
+            a.vault.form = None;
+            a.vault.error = None;
+            if t == VaultTab::Suggest && a.vault.suggestions.is_empty() {
+                let src = if a.vault.ai_banner_count() > 0 { SuggestSource::AiTurn } else { SuggestSource::CurrentSlide };
+                run_scan(a, src);
+            }
+            iced::Task::none()
         }
         VaultMsg::Close => {
             a.vault.open = false;
@@ -457,7 +543,207 @@ pub fn update(a: &mut App, msg: VaultMsg) -> iced::Task<Msg> {
             }
             iced::Task::none()
         }
+        VaultMsg::Scan(src) => {
+            run_scan(a, src);
+            iced::Task::none()
+        }
+        VaultMsg::ToggleSuggest(key, on) => {
+            if on {
+                a.vault.suggest_checked.insert(key);
+            } else {
+                a.vault.suggest_checked.remove(&key);
+            }
+            iced::Task::none()
+        }
+        VaultMsg::SuggestAll(on) => {
+            a.vault.suggest_checked.clear();
+            if on {
+                for s in &a.vault.suggestions {
+                    if !s.already_in_vault {
+                        a.vault.suggest_checked.insert(s.key.clone());
+                    }
+                }
+            }
+            iced::Task::none()
+        }
+        VaultMsg::SuggestName(key, name) => {
+            a.vault.suggest_names.insert(key, name);
+            iced::Task::none()
+        }
+        VaultMsg::SaveSuggestion(key) => {
+            save_suggestions_by_keys(a, &[key]);
+            iced::Task::none()
+        }
+        VaultMsg::SaveSelectedSuggestions => {
+            let keys: Vec<String> = a.vault.suggestions.iter().filter(|s| a.vault.suggest_checked.contains(&s.key)).map(|s| s.key.clone()).collect();
+            if keys.is_empty() {
+                a.vault.error = Some("Hãy tick chọn ít nhất 1 đề xuất để lưu vào Kho.".into());
+            } else {
+                save_suggestions_by_keys(a, &keys);
+            }
+            iced::Task::none()
+        }
+        VaultMsg::EditSuggestionCode(key) => {
+            if let Some(s) = a.vault.suggestions.iter().find(|x| x.key == key).cloned() {
+                let custom_name = a.vault.suggest_names.get(&key).cloned().unwrap_or(s.name);
+                a.vault.error = None;
+                a.vault.status = Some("Chỉnh sửa tên, tag hoặc mã rồi bấm Lưu vào Kho.".into());
+                a.vault.form = Some(VaultForm {
+                    edit_id: None,
+                    name: custom_name,
+                    kind: s.kind,
+                    tags: s.tags.join(", "),
+                    body: text_editor::Content::with_text(&s.content),
+                });
+            }
+            iced::Task::none()
+        }
+        VaultMsg::DismissAiBanner => {
+            a.vault.ai_banner_dismissed = true;
+            iced::Task::none()
+        }
     }
+}
+
+/// Xoá danh sách file tạm khi bắt đầu một lượt AI mới.
+pub fn reset_ai_turn(a: &mut App) {
+    a.vault.ai_changed_files.clear();
+}
+
+/// Ghi nhận & quét tự động (0 token) các slide HTML AI vừa tạo/sửa trong lượt đang chạy.
+pub fn scan_ai_changed(a: &mut App, files: &[PathBuf]) {
+    let mut added_file = false;
+    for p in files {
+        let is_html = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+        if is_html && !a.vault.ai_changed_files.contains(p) {
+            a.vault.ai_changed_files.push(p.clone());
+            added_file = true;
+        }
+    }
+    if added_file || !a.vault.ai_changed_files.is_empty() {
+        refresh_ai_suggestions(a);
+    }
+}
+
+/// Quét lại `ai_changed_files` thành danh sách đề xuất mới (bỏ qua mục đã có trong Kho).
+pub fn refresh_ai_suggestions(a: &mut App) {
+    if a.vault.ai_changed_files.is_empty() {
+        return;
+    }
+    let deck_root = a.deck.as_ref().map(|d| d.root.clone()).or_else(|| a.ai.deck.inner.deck().map(|d| d.root));
+    let Some(root) = deck_root else { return };
+    let slides_meta: Vec<String> = a.deck.as_ref().map(|d| d.slides.iter().map(|s| s.file.clone()).collect()).or_else(|| a.ai.deck.inner.deck().map(|d| d.slides.into_iter().map(|s| s.file).collect())).unwrap_or_default();
+    let v = Vault::new(&a.dirs.data);
+    let existing = ai::vault_suggest::existing_vault_hashes(&v);
+    let mut pairs: Vec<(usize, String)> = Vec::new();
+    for abs in &a.vault.ai_changed_files {
+        if let Ok(rel) = abs.strip_prefix(&root) {
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
+            let num = slides_meta.iter().position(|f| f == &rel_s).map(|i| i + 1).unwrap_or(0);
+            pairs.push((num, rel_s));
+        }
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    let found = ai::vault_suggest::suggest_from_files(&root, &pairs, &existing, 24);
+    let new_cnt = found.iter().filter(|s| !s.already_in_vault).count();
+    a.vault.ai_suggestions = found;
+    if new_cnt > 0 {
+        a.vault.ai_banner_dismissed = false;
+    }
+    if a.vault.open && a.vault.tab == VaultTab::Suggest && a.vault.suggest_src == SuggestSource::AiTurn {
+        a.vault.suggestions = a.vault.ai_suggestions.clone();
+        a.vault.rebuild_suggest_caches();
+    }
+}
+
+fn run_scan(a: &mut App, src: SuggestSource) {
+    a.vault.suggest_src = src;
+    a.vault.error = None;
+    let v = Vault::new(&a.dirs.data);
+    let existing = ai::vault_suggest::existing_vault_hashes(&v);
+    match src {
+        SuggestSource::AiTurn => {
+            refresh_ai_suggestions(a);
+            a.vault.suggestions = a.vault.ai_suggestions.clone();
+            a.vault.rebuild_suggest_caches();
+            let n = a.vault.suggestions.iter().filter(|s| !s.already_in_vault).count();
+            a.vault.status = Some(if a.vault.suggestions.is_empty() {
+                "Lượt AI gần nhất chưa tạo khối HTML/SVG mới nào cần đưa vào Kho.".into()
+            } else {
+                format!("Lượt AI vừa rồi có {} đề xuất ({} mục mới chưa có trong Kho).", a.vault.suggestions.len(), n)
+            });
+        }
+        SuggestSource::CurrentSlide => {
+            let Some(d) = a.deck.clone() else {
+                a.vault.suggestions.clear();
+                a.vault.rebuild_suggest_caches();
+                a.vault.error = Some("Mở 1 bộ slide để quét đề xuất khối HTML/SVG.".into());
+                return;
+            };
+            let Some(s) = d.slides.get(a.idx) else { return };
+            let Some(abs) = deck::resolve(&d.root, &s.file) else { return };
+            let Ok(html) = std::fs::read_to_string(&abs) else {
+                a.vault.error = Some("Không đọc được file slide hiện tại.".into());
+                return;
+            };
+            a.vault.suggestions = ai::vault_suggest::suggest_from_slide(a.idx + 1, &s.file, &html, &existing, 20);
+            a.vault.rebuild_suggest_caches();
+            let n = a.vault.suggestions.iter().filter(|x| !x.already_in_vault).count();
+            a.vault.status = Some(format!("Quét Slide {} (0 token): {} khối HTML/SVG đẹp ({} mới).", a.idx + 1, a.vault.suggestions.len(), n));
+        }
+        SuggestSource::WholeDeck => {
+            let Some(d) = a.deck.clone() else {
+                a.vault.suggestions.clear();
+                a.vault.rebuild_suggest_caches();
+                a.vault.error = Some("Mở 1 bộ slide để quét cả bộ.".into());
+                return;
+            };
+            let pairs: Vec<(usize, String)> = d.slides.iter().enumerate().map(|(i, s)| (i + 1, s.file.clone())).collect();
+            a.vault.suggestions = ai::vault_suggest::suggest_from_files(&d.root, &pairs, &existing, 36);
+            a.vault.rebuild_suggest_caches();
+            let n = a.vault.suggestions.iter().filter(|x| !x.already_in_vault).count();
+            a.vault.status = Some(format!("Quét cả bộ {} slide (0 token): {} đề xuất ({} mới).", d.slides.len(), a.vault.suggestions.len(), n));
+        }
+    }
+}
+
+fn save_suggestions_by_keys(a: &mut App, keys: &[String]) {
+    let v = Vault::new(&a.dirs.data);
+    let mut saved = 0usize;
+    let mut errs = Vec::new();
+    let mut saved_keys = HashSet::new();
+    for key in keys {
+        let Some(s) = a.vault.suggestions.iter().find(|x| &x.key == key).cloned() else { continue };
+        let name = a.vault.suggest_names.get(key).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(s.name);
+        let res = ai::guard::check_vault_fragment(kind_key(s.kind), &s.content)
+            .and_then(|_| v.add_text(&name, s.kind, s.tags.clone(), &s.content));
+        match res {
+            Ok(_) => {
+                saved += 1;
+                saved_keys.insert(key.clone());
+            }
+            Err(e) => errs.push(format!("{name}: {e}")),
+        }
+    }
+    if saved > 0 {
+        for s in &mut a.vault.suggestions {
+            if saved_keys.contains(&s.key) {
+                s.already_in_vault = true;
+            }
+        }
+        for s in &mut a.vault.ai_suggestions {
+            if saved_keys.contains(&s.key) {
+                s.already_in_vault = true;
+            }
+        }
+        a.vault.suggest_checked.retain(|k| !saved_keys.contains(k));
+        a.vault.refresh(&a.dirs.data);
+        a.vault.status = Some(format!("Đã lưu {saved} tài sản vào Kho offline."));
+        a.toast(format!("Đã lưu {saved} khối vào Kho tài sản."));
+    }
+    a.vault.error = (!errs.is_empty()).then(|| errs.join("\n"));
 }
 
 /// Xử lý thông điệp `vault-sel` từ `bridge::editor` sau khi người dùng bấm *Lưu khối chọn*.
@@ -588,6 +874,22 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     ]
     .align_y(Alignment::Center);
 
+    let tabs_bar = row![
+        chip(format!("Kho của bạn ({})", vt.items.len()), vt.tab == VaultTab::Library, Msg::Vault(VaultMsg::Tab(VaultTab::Library))),
+        chip(
+            if vt.ai_banner_count() > 0 {
+                format!("Đề xuất từ slide ({} mới)", vt.ai_banner_count())
+            } else {
+                "Đề xuất từ slide".into()
+            },
+            vt.tab == VaultTab::Suggest,
+            Msg::Vault(VaultMsg::Tab(VaultTab::Suggest)),
+        ),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
     let inner: Element<Msg> = if let Some(f) = &vt.form {
         let is_edit = f.edit_id.is_some();
         let mut form_col = column![
@@ -647,6 +949,145 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
             .align_y(Alignment::Center),
         );
         form_col.height(Length::Fill).into()
+    } else if vt.tab == VaultTab::Suggest {
+        let src_row = row![
+            chip("Slide đang mở", vt.suggest_src == SuggestSource::CurrentSlide, Msg::Vault(VaultMsg::Scan(SuggestSource::CurrentSlide))),
+            chip("Cả bộ slide", vt.suggest_src == SuggestSource::WholeDeck, Msg::Vault(VaultMsg::Scan(SuggestSource::WholeDeck))),
+            chip(
+                if vt.ai_banner_count() > 0 { format!("Lượt AI vừa rồi ({})", vt.ai_banner_count()) } else { "Lượt AI vừa rồi".into() },
+                vt.suggest_src == SuggestSource::AiTurn,
+                Msg::Vault(VaultMsg::Scan(SuggestSource::AiTurn)),
+            ),
+            Space::new().width(Length::Fill),
+            button(text("Chọn tất cả mới").size(11.5).color(p.muted)).padding([4, 9]).style(outline).on_press(Msg::Vault(VaultMsg::SuggestAll(true))),
+            button(text("Bỏ chọn").size(11.5).color(p.muted)).padding([4, 9]).style(outline).on_press(Msg::Vault(VaultMsg::SuggestAll(false))),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut body = Column::new().spacing(8);
+        if let Some(st) = &vt.status {
+            body = body.push(container(text(st.as_str()).size(12.5).color(p.ok)).padding([7, 12]).width(Length::Fill).style(panel(p.ok_bg, 8.0, Some(p.ok_line))));
+        }
+        if let Some(e) = &vt.error {
+            body = body.push(container(text(e.as_str()).size(12.5).color(p.danger)).padding([7, 12]).width(Length::Fill).style(panel(p.danger_bg, 8.0, Some(p.danger_line))));
+        }
+
+        if vt.suggestions.is_empty() {
+            body = body.push(
+                container(
+                    column![
+                        text("Chưa có khối HTML/SVG đẹp nào được phát hiện.").size(14).font(SEMI).color(p.ink),
+                        text("Thử bấm “Cả bộ slide”, hoặc mở trình sửa / tạo slide mới bằng AI — mọi khối hợp lệ sẽ tự được đề xuất (0 token).").size(12.5).color(p.muted),
+                        button(text("Quét cả bộ slide").size(12.5).font(SEMI)).padding([7, 14]).style(ink_pill).on_press(Msg::Vault(VaultMsg::Scan(SuggestSource::WholeDeck))),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center),
+                )
+                .padding(32)
+                .center_x(Length::Fill)
+                .style(panel(p.surface2, 12.0, Some(p.hair))),
+            );
+        } else {
+            for s in &vt.suggestions {
+                let checked = vt.suggest_checked.contains(&s.key);
+                let name_val = vt.suggest_names.get(&s.key).map(String::as_str).unwrap_or(s.name.as_str());
+                let (fg, bg) = if s.kind == VaultKind::Svg { (p.acc, p.acc_soft) } else { (p.blue, p.blue_soft) };
+                let preview: Element<Msg> = if s.kind == VaultKind::Svg {
+                    match vt.suggest_svg_cache.get(&s.key) {
+                        Some(h) => container(svg(h.clone()).width(116).height(70).content_fit(ContentFit::Contain))
+                            .width(124)
+                            .height(74)
+                            .padding(4)
+                            .center_x(124)
+                            .center_y(74)
+                            .style(panel(p.surface2, 8.0, Some(p.hair)))
+                            .into(),
+                        None => container(text("SVG").size(12).font(BOLD).color(p.acc)).width(124).height(74).center_x(124).center_y(74).style(panel(p.acc_soft, 8.0, Some(p.hair))).into(),
+                    }
+                } else {
+                    container(text("</>").size(16).font(BOLD).color(p.blue))
+                        .width(124)
+                        .height(74)
+                        .center_x(124)
+                        .center_y(74)
+                        .style(panel(p.blue_soft, 8.0, Some(p.hair)))
+                        .into()
+                };
+
+                let k_toggle = s.key.clone();
+                let k_name = s.key.clone();
+                let k_save = s.key.clone();
+                let k_edit = s.key.clone();
+                let src_lbl = if s.slide_num > 0 { format!("Slide {}", s.slide_num) } else { s.slide_file.clone() };
+                let meta_lbl = format!("{src_lbl} · {} · {}", fmt_bytes(s.bytes), if s.tags.is_empty() { "chưa tag".into() } else { s.tags.join(", ") });
+
+                let mut top_row = row![
+                    checkbox(checked).on_toggle(move |v| Msg::Vault(VaultMsg::ToggleSuggest(k_toggle.clone(), v))),
+                    container(text(s.kind.label()).size(10.0).font(BOLD).color(fg)).padding([2, 6]).style(panel(bg, 999.0, None)),
+                    text(meta_lbl).size(11.0).color(p.muted2).width(Length::Fill),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                if s.already_in_vault {
+                    top_row = top_row.push(container(text("Đã có").size(10.0).font(BOLD).color(p.ok)).padding([2, 6]).style(panel(p.ok_bg, 999.0, None)));
+                }
+
+                let mut mid_col = column![
+                    top_row,
+                    text_input("Tên lưu vào Kho", name_val)
+                        .on_input(move |v| Msg::Vault(VaultMsg::SuggestName(k_name.clone(), v)))
+                        .padding([5, 8])
+                        .size(12.5)
+                        .style(input),
+                ]
+                .spacing(5)
+                .width(Length::Fill);
+                if !s.preview_text.is_empty() {
+                    mid_col = mid_col.push(text(s.preview_text.as_str()).size(11.5).color(p.muted));
+                }
+                mid_col = mid_col.push(
+                    row![
+                        button(text("Xem / sửa mã").size(11.5).color(p.blue)).padding([3, 8]).style(flat).on_press(Msg::Vault(VaultMsg::EditSuggestionCode(k_edit))),
+                        Space::new().width(Length::Fill),
+                        if s.already_in_vault {
+                            Element::from(button(text("Lưu bản mới").size(11.5)).padding([4, 10]).style(outline).on_press(Msg::Vault(VaultMsg::SaveSuggestion(k_save))))
+                        } else {
+                            Element::from(button(text("+ Lưu vào Kho").size(11.5).font(SEMI)).padding([4, 11]).style(ink_pill).on_press(Msg::Vault(VaultMsg::SaveSuggestion(k_save))))
+                        },
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+
+                body = body.push(
+                    container(row![preview, mid_col].spacing(10).align_y(Alignment::Center))
+                        .padding(10)
+                        .width(Length::Fill)
+                        .style(panel(p.card, 10.0, Some(p.hair))),
+                );
+            }
+        }
+
+        let sel_n = vt.suggest_checked.len();
+        column![
+            src_row,
+            scrollable(body.padding(iced::Padding { top: 2.0, right: 6.0, bottom: 4.0, left: 0.0 })).height(Length::Fill),
+            row![
+                text(format!("Đã chọn {sel_n} mục · Tự động lọc an toàn qua guard::scan (0 token)")).size(12).color(p.muted2),
+                Space::new().width(Length::Fill),
+                button(text(if sel_n > 0 { format!("Lưu {sel_n} mục đã chọn") } else { "Lưu mục đã chọn".into() }).size(12.5).font(SEMI))
+                    .padding([7, 14])
+                    .style(ink_pill)
+                    .on_press(Msg::Vault(VaultMsg::SaveSelectedSuggestions)),
+                button(text("Đóng").size(13)).padding([7, 14]).style(outline).on_press(Msg::Vault(VaultMsg::Close)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10)
+        .height(Length::Fill)
+        .into()
     } else {
         let filtered = vault::filter_items(&vt.items, &vt.search, vt.kind_filter, vt.tag_filter.as_deref());
 
@@ -744,10 +1185,11 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     let modal = container(
         column![
             head,
+            tabs_bar,
             container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
             inner,
         ]
-        .spacing(12)
+        .spacing(10)
         .width(mw)
         .height(mh),
     )

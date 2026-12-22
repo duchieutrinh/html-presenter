@@ -25,6 +25,7 @@ pub mod service;
 pub mod spell;
 pub mod tools;
 pub mod util;
+pub mod vault_suggest;
 
 pub use deckops::{changed_slides, DeckOps, DeckView, FileDeck, NoScreens, Screenshotter};
 pub use service::{AiConfig, AiEvent, AiService, SendArgs, UiEvent};
