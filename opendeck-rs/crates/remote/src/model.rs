@@ -87,6 +87,9 @@ pub struct Snapshot {
     pub total: usize,
     pub digits: String,
     pub lang: String,
+    /// Trạng thái AI Co-pilot (CHỈ gửi trong `presenter_payload`, tuyệt đối không gửi trong `audience_payload`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copilot: Option<Value>,
 }
 
 impl Default for Snapshot {
@@ -110,6 +113,7 @@ impl Default for Snapshot {
             total: 0,
             digits: String::new(),
             lang: "vi".into(),
+            copilot: None,
         }
     }
 }
@@ -200,6 +204,17 @@ impl AudienceState {
         for q in &mut self.qa_list { q.spotlight = q.id == id && on; }
     }
 
+    /// Đánh dấu nhiều câu hỏi là đã trả lời (dùng khi trả lời xong cả nhóm Co-pilot) và tắt spotlight của các câu đó.
+    pub fn qa_answer_batch(&mut self, ids: &[String]) {
+        if ids.is_empty() { return; }
+        for q in &mut self.qa_list {
+            if ids.iter().any(|id| id == &q.id) {
+                q.answered = true;
+                q.spotlight = false;
+            }
+        }
+    }
+
     pub fn qa_delete(&mut self, id: &str) { self.qa_list.retain(|q| q.id != id); }
 
     /// Tạo bình chọn mới (2–4 lựa chọn, bỏ ô trống). Sai thì không làm gì, trả false.
@@ -239,6 +254,12 @@ impl AudienceState {
         let id = arg.as_str().unwrap_or("");
         match name {
             "qaAnswer" => { self.qa_answer(id); }
+            "qaAnswerBatch" => {
+                if let Some(arr) = arg.as_array() {
+                    let ids: Vec<String> = arr.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                    self.qa_answer_batch(&ids);
+                }
+            }
             "qaSpotlight" => self.qa_spotlight(id),
             "qaDelete" => self.qa_delete(id),
             "pollCreate" => {

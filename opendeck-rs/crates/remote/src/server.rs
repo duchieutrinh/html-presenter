@@ -21,9 +21,10 @@ use tokio::sync::{broadcast, mpsc, watch};
 /// Lệnh điện thoại diễn giả được phép gửi (POST /cmd).
 pub const ALLOWED_CMDS: &[&str] = &[
     "next", "prev", "first", "last", "goto",
-    "black", "white", "replay", "timerToggle", "timerReset", "end",
+    "black", "white", "replay", "clearInk", "timerToggle", "timerReset", "end",
     "audienceQrMode", "audienceQrCycle",
-    "qaToggle", "reactionsToggle", "qaAnswer", "qaSpotlight", "qaDelete",
+    "qaToggle", "reactionsToggle", "qaAnswer", "qaAnswerBatch", "qaSpotlight", "qaDelete",
+    "copilotRun", "copilotCancel", "copilotClear",
     "pollToggleShow", "pollClose",
 ];
 

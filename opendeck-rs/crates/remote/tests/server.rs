@@ -161,7 +161,16 @@ async fn cmd_whitelist() {
     assert!(a.qa_list[0].answered && !a.qa_list[0].spotlight);
     a.apply_cmd("qaDelete", &json!(q.id));
     assert!(a.qa_list.is_empty());
+    let q1 = a.submit_question("A", "Nhóm 1");
+    let q2 = a.submit_question("B", "Nhóm 2");
+    a.qa_spotlight(&q1.id);
+    assert!(a.apply_cmd("qaAnswerBatch", &json!([q1.id, q2.id])));
+    assert!(a.qa_list.iter().all(|x| x.answered && !x.spotlight));
     assert!(!a.apply_cmd("next", &Value::Null));
+    }
+    for ok_cmd in ["copilotRun", "copilotCancel", "copilotClear", "clearInk"] {
+        let (s, j) = t.post(&path, json!({ "type": ok_cmd }), "1.1.1.1").await;
+        assert_eq!((s, j), (200, json!({ "ok": true })), "{ok_cmd}");
     }
     t.srv.stop().await;
 }
@@ -247,15 +256,23 @@ async fn empty_deck_id_fallback_and_backstage_qa_slide() {
     };
     // Chiếu lên màn: khán giả KHÔNG được thấy trường slide, diễn giả PHẢI thấy slide = 2
     t.audience.lock().unwrap().qa_spotlight(&qid);
-    t.srv.broadcast(&Snapshot { index: 1, max_reached: 1, showing: true, ..Default::default() });
+    t.srv.broadcast(&Snapshot {
+        index: 1,
+        max_reached: 1,
+        showing: true,
+        copilot: Some(json!({ "running": false, "result": { "clusters": [{ "topic": "Số liệu" }] } })),
+        ..Default::default()
+    });
     let (_, raw_aud2) = t.get(&format!("/watch/state?k={k}")).await;
     let aud2: Value = serde_json::from_str(&raw_aud2).unwrap();
     assert_eq!(aud2["state"]["qaList"][0]["text"], "Số liệu này ở đâu?");
     assert!(aud2["state"]["qaList"][0].get("slide").is_none());
+    assert!(aud2["state"].get("copilot").is_none());
 
     let (_, raw_pres) = t.get(&format!("/state?t={tok}")).await;
     let pres: Value = serde_json::from_str(&raw_pres).unwrap();
     assert_eq!(pres["state"]["qaList"][0]["slide"], 2);
+    assert_eq!(pres["state"]["copilot"]["result"]["clusters"][0]["topic"], "Số liệu");
     t.srv.stop().await;
 }
 

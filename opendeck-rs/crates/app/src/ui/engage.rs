@@ -156,20 +156,51 @@ pub fn engage_pop(a: &App) -> Column<'_, Msg> {
                     text(format!("“{}”", cl.representative)).size(11.5).font(ITALIC).color(P_MUT).line_height(1.35),
                     text(cl.suggested_answer.clone()).size(12.5).color(P_TXT).line_height(1.45),
                 ].spacing(4);
-                let mut foot = Row::new().spacing(6).align_y(Alignment::Center);
-                if !cl.from_notes {
-                    foot = foot.push(text("Chưa thấy trong ghi chú").size(11).color(rgb(0xf5a623)));
+                let first_id = cl.question_ids.first().cloned();
+                let first_spot = first_id
+                    .as_deref()
+                    .is_some_and(|fid| qa.iter().any(|q| q.id == fid && q.spotlight));
+                let mut foot = Row::new().spacing(5).align_y(Alignment::Center);
+                if let Some(fid) = first_id {
+                    foot = foot.push(
+                        button(text(if first_spot { "Bỏ chiếu" } else { "Chiếu câu" }).size(11).font(SEMI))
+                            .padding([4, 8])
+                            .on_press(Msg::AudCmd("qaSpotlight".into(), json!(fid)))
+                            .style(move |_, _| button::Style {
+                                background: Some(if first_spot { BLUE } else { rgb(0x292929) }.into()),
+                                text_color: P_TXT,
+                                border: iced::Border { color: if first_spot { BLUE } else { P_LINE2 }, width: 1.0, radius: 6.0.into() },
+                                ..Default::default()
+                            }),
+                    );
+                }
+                if !cl.question_ids.is_empty() {
+                    let ids = cl.question_ids.clone();
+                    foot = foot.push(
+                        button(text("Đã xong").size(11).font(SEMI))
+                            .padding([4, 8])
+                            .on_press(Msg::AudCmd("qaAnswerBatch".into(), json!(ids)))
+                            .style(|_, _| button::Style {
+                                background: Some(rgb(0x292929).into()),
+                                text_color: P_TXT,
+                                border: iced::Border { color: P_LINE2, width: 1.0, radius: 6.0.into() },
+                                ..Default::default()
+                            }),
+                    );
                 }
                 foot = foot.push(Space::new().width(Length::Fill));
                 if let Some(n) = cl.related_slide {
                     foot = foot.push(
-                        button(text(format!("Tới slide {n} →")).size(11.5).font(SEMI))
-                            .padding([4, 9])
+                        button(text(format!("Slide {n} →")).size(11).font(SEMI))
+                            .padding([4, 8])
                             .style(p_pri)
                             .on_press(Msg::CopilotJump(n)),
                     );
                 }
-                if !cl.from_notes || cl.related_slide.is_some() {
+                if !cl.from_notes {
+                    card = card.push(text("Chưa thấy trong ghi chú").size(11).color(rgb(0xf5a623)));
+                }
+                if !cl.question_ids.is_empty() || cl.related_slide.is_some() {
                     card = card.push(foot);
                 }
                 box_c = box_c.push(container(card).padding([8, 10]).width(Length::Fill).style(panel(rgb(0x1f1f1f), 8.0, Some(border_c))));

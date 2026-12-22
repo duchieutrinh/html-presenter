@@ -900,10 +900,24 @@ impl App {
         serde_json::json!({"qr": qr, "spotlight": spot, "poll": poll, "lang": "vi"}).to_string()
     }
 
+    /// Trạng thái gọn của AI Co-pilot để đồng bộ 2 chiều sang điện thoại diễn giả (không gửi khán giả).
+    fn copilot_snapshot(&self) -> Option<serde_json::Value> {
+        let c = &self.copilot;
+        if !c.running && c.status.is_none() && c.error.is_none() && c.result.is_none() {
+            return None;
+        }
+        Some(serde_json::json!({
+            "running": c.running,
+            "status": c.status,
+            "error": c.error,
+            "result": c.result,
+        }))
+    }
+
     /// Trạng thái gửi cho điện thoại (snapshot() của main.js).
     pub fn snapshot(&self) -> remote::Snapshot {
         let mut s = remote::Snapshot { total: self.deck.as_ref().map(|d| d.slides.len()).unwrap_or(0), audience_qr: self.remote.qr_mode.clone(),
-            qa_open: self.remote.qa_open, reactions_on: self.remote.reactions_on, index: self.idx, ..Default::default() };
+            qa_open: self.remote.qa_open, reactions_on: self.remote.reactions_on, index: self.idx, copilot: self.copilot_snapshot(), ..Default::default() };
         if let Some(sh) = &self.showing {
             let v = &sh.show;
             s.index = v.index;
@@ -928,7 +942,7 @@ impl App {
         let c = match name {
             "next" => Some(Cmd::Next), "prev" => Some(Cmd::Prev), "first" => Some(Cmd::First), "last" => Some(Cmd::Last),
             "goto" => arg.as_u64().map(|n| Cmd::Goto(n as usize)),
-            "black" => Some(Cmd::Black), "white" => Some(Cmd::White), "replay" => Some(Cmd::Replay),
+            "black" => Some(Cmd::Black), "white" => Some(Cmd::White), "replay" => Some(Cmd::Replay), "clearInk" => Some(Cmd::ClearInk),
             "timerToggle" => Some(Cmd::TimerToggle), "timerReset" => Some(Cmd::TimerReset), "end" => Some(Cmd::End),
             _ => None,
         };
@@ -944,6 +958,9 @@ impl App {
             "audienceQrCycle" => self.remote.cycle_qr(),
             "qaToggle" => self.remote.qa_open = !self.remote.qa_open,
             "reactionsToggle" => self.remote.reactions_on = !self.remote.reactions_on,
+            "copilotRun" => return self.update(Msg::CopilotRun),
+            "copilotCancel" => return self.update(Msg::CopilotCancel),
+            "copilotClear" => return self.update(Msg::CopilotClear),
             n => { self.remote.apply(n, arg); }
         }
         self.sync()
@@ -1773,7 +1790,7 @@ impl App {
                 if all_qa.is_empty() {
                     self.copilot.error = Some("Chưa có câu hỏi nào từ khán giả để gợi ý.".into());
                     self.copilot.status = None;
-                    return Task::none();
+                    return self.sync();
                 }
                 let unanswered: Vec<_> = all_qa.iter().filter(|q| !q.answered).cloned().collect();
                 let (picked, unanswered_only) = if !unanswered.is_empty() {
@@ -1821,10 +1838,11 @@ impl App {
                 self.copilot.status = Some(format!("Đang gom {} câu hỏi & đối chiếu ghi chú bằng AI nhanh…", qa_in.len()));
                 self.copilot.cancel = Some(cancel.clone());
                 let svc = self.ai.svc.clone();
-                Task::perform(
+                let run_task = Task::perform(
                     async move { svc.suggest_qa(&rp, pref_acc.as_deref(), &avail, qa_in, notes, unanswered_only, cancel).await },
                     Msg::CopilotDone,
-                )
+                );
+                Task::batch([run_task, self.sync()])
             }
             Msg::CopilotCancel => {
                 if let Some(c) = self.copilot.cancel.take() {
@@ -1832,7 +1850,7 @@ impl App {
                 }
                 self.copilot.running = false;
                 self.copilot.status = Some("Đã dừng gợi ý Q&A.".into());
-                Task::none()
+                self.sync()
             }
             Msg::CopilotDone(res) => {
                 self.copilot.running = false;
@@ -1848,7 +1866,7 @@ impl App {
                         self.copilot.error = Some(e);
                     }
                 }
-                Task::none()
+                self.sync()
             }
             Msg::CopilotJump(slide_num) => {
                 self.ppop = None;
@@ -1859,7 +1877,7 @@ impl App {
                 self.copilot.result = None;
                 self.copilot.error = None;
                 self.copilot.status = None;
-                Task::none()
+                self.sync()
             }
             Msg::PollQ(s) => { self.remote.poll_q = s; Task::none() }
             Msg::PollOpt(i, s) => { if i < 4 { self.remote.poll_opts[i] = s } Task::none() }
