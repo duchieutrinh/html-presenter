@@ -193,6 +193,29 @@ pub fn check_slide(html: &str, old: &str, root: &Path, rel: &str) -> Result<Vec<
     Ok(warn)
 }
 
+/// Kiểm tra đoạn SVG hoặc block HTML trước khi lưu vào hoặc chèn từ Kho tài sản offline (Asset Vault).
+/// Tái sử dụng trực tiếp bộ quét `html5ever` của `guard::scan()` để chặn tuyệt đối script, sự kiện `on*`,
+/// iframe, `<foreignObject>`, URL ngoài và giao thức `javascript:`/`vbscript:`/`file:`.
+pub fn check_vault_fragment(kind: &str, content: &str) -> Result<(), String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("Nội dung SVG/HTML đang trống.".into());
+    }
+    let lo = trimmed.to_ascii_lowercase();
+    if kind.eq_ignore_ascii_case("svg") && !lo.contains("<svg") {
+        return Err("File SVG phải chứa thẻ <svg> hợp lệ.".into());
+    }
+    if lo.contains("<foreignobject") {
+        return Err("Không cho phép <foreignObject> trong tài sản Kho offline.".into());
+    }
+    let s = scan(trimmed);
+    if !s.active.is_empty() {
+        let list = s.active.iter().take(4).map(String::as_str).collect::<Vec<_>>().join("; ");
+        return Err(format!("Kho tài sản từ chối nội dung không an toàn: {}", head(&list, 260)));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +301,16 @@ mod tests {
         assert_eq!(s.refs, vec!["b.png"]);
         assert!(s.text.contains("Xin") && s.text.contains("chào"));
         assert!(!s.text.contains("background"));
+    }
+
+    #[test]
+    fn kiem_tra_vault_fragment_qua_scan() {
+        assert!(check_vault_fragment("svg", r##"<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#c43e1c"/></svg>"##).is_ok());
+        assert!(check_vault_fragment("html", r#"<div class="card"><h3>Tiêu đề</h3><p>Nội dung sạch</p></div>"#).is_ok());
+        assert!(check_vault_fragment("svg", r#"<div>không phải svg</div>"#).is_err());
+        assert!(check_vault_fragment("svg", r#"<svg><script>alert(1)</script></svg>"#).is_err());
+        assert!(check_vault_fragment("svg", r#"<svg><foreignObject><div>x</div></foreignObject></svg>"#).is_err());
+        assert!(check_vault_fragment("html", r#"<img src="x" onerror="alert(1)">"#).is_err());
+        assert!(check_vault_fragment("html", r#"<div style="background:url(https://evil.test/a.png)"></div>"#).is_err());
     }
 }

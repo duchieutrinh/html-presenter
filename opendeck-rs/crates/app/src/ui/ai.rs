@@ -377,6 +377,10 @@ fn input_box(a: &App) -> Element<'_, Msg> {
             .padding([3, 9])
             .style(if ai.picked_skills.is_empty() { chip_style } else { rail_on })
             .on_press(Msg::Skill(crate::ui::skills::SkillMsg::Open)),
+        button(text("Kho").size(11.5).font(SEMI).color(p.muted))
+            .padding([3, 9])
+            .style(chip_style)
+            .on_press(Msg::Vault(crate::ui::vault::VaultMsg::Open)),
         Space::new().width(Length::Fill),
         ib(ic::AIGEAR, "Cài đặt tài khoản AI", Some(Msg::Ac(crate::app::Ac::Open))),
         ib(ic::AIFRESH, "Cuộc trò chuyện mới (cuộc cũ vẫn được giữ)", Some(Msg::AiChatNew)),

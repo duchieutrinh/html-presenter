@@ -8,6 +8,7 @@ mod literal;
 mod package;
 mod pptx;
 mod text;
+pub mod vault;
 pub use text::{extract_notes, extract_title, html_to_text};
 pub mod recent;
 pub use literal::parse_literal;

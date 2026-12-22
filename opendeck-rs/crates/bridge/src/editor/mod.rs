@@ -515,6 +515,22 @@ pub fn edit_cmd(name: &str, arg_json: &str) {
         "addText" => inspect::insert_comp("para".into(), Some(140.0), Some(420.0)),
         "addImage" => { if let Some(p) = a["path"].as_str() { inspect::image_picked(p.to_string(), "add".into()) } }
         "insertComponent" => { if let Some(id) = a["id"].as_str() { inspect::insert_comp(id.to_string(), a["x"].as_f64(), a["y"].as_f64()) } }
+        "insertHtml" => {
+            if let Some(html) = a["html"].as_str().filter(|s| !s.trim().is_empty()) {
+                if let Some(stg) = canvas::stage_el() {
+                    op(json!([{ "op": "insert", "id": id_of(&stg), "html": html }]), OpOpts::default());
+                } else {
+                    toast("Slide này không có khung .stage để chèn", true);
+                }
+            }
+        }
+        "captureSel" => {
+            let sel = st(|s| s.sel.clone());
+            match sel.and_then(|e| id_of(&e).map(|id| (id, e.tag_name()))) {
+                Some((id, tag)) => post(json!({ "kind": "vault-sel", "id": id, "tag": tag })),
+                None => toast("Hãy chọn 1 khối hoặc hình SVG trên slide trước khi lưu vào Kho.", true),
+            }
+        }
         "reload" => { let id = st(|s| s.sel.as_ref().and_then(id_of)); reload(id) }
         "inspector" => {
             let show = a["show"].as_bool().unwrap_or(true);

@@ -13,6 +13,7 @@ pub mod shell;
 pub mod skills;
 pub mod start;
 pub mod style;
+pub mod vault;
 
 use crate::app::{App, Msg, Page};
 use iced::widget::{column, container, row, stack};
@@ -40,6 +41,7 @@ pub fn view(a: &App, id: window::Id) -> Element<'_, Msg> {
     if let Some(c) = connect::layer(a) { st = st.push(c); }
     if let Some(s) = diff_review::layer(a) { st = st.push(s); }
     if let Some(k) = skills::layer(a) { st = st.push(k); }
+    if let Some(v) = vault::layer(a) { st = st.push(v); }
     if let Some(g) = guide::layer(a) { st = st.push(g); }
     if let Some(t) = shell::toast_layer(a) { st = st.push(t); }
     resize_edges(st.into())

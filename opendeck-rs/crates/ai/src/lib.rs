@@ -20,6 +20,7 @@ pub mod library;
 pub mod mcp;
 pub mod prompt;
 pub mod run;
+pub mod sandbox;
 pub mod service;
 pub mod spell;
 pub mod tools;

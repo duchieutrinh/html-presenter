@@ -841,10 +841,8 @@ impl AiService {
         Ok((names, self.inner.library.list()))
     }
 
-    /// Rà soát chính tả Tầng 1 bằng AI (hỗ trợ cả `ReviewDepth::Spell` nhanh và `ReviewDepth::DeepLogic` sâu).
-    /// Tự bỏ qua CLI/Ollama chưa đăng nhập và ưu tiên REST API nhanh nếu người dùng chưa chọn tài khoản.
-    /// Trả `(issues, tên_model_đã_chạy)`.
-    pub async fn review_ai(&self, account_id: Option<&str>, slides: Vec<edit::spell::SlideText>, depth: crate::spell::ReviewDepth, cancel: CancellationToken) -> R<(Vec<edit::spell::TextIssue>, String)> {
+    /// Chọn tài khoản AI sẵn sàng (nếu không chỉ định thì ưu tiên REST API nhanh, bỏ qua Ollama mặc định).
+    async fn pick_ai_account(&self, account_id: Option<&str>) -> R<(Account, String)> {
         let all = self.inner.accounts.list();
         let chosen = if let Some(id) = account_id.filter(|s| !s.is_empty()) {
             let acc = all.iter().find(|x| x.id == id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
@@ -854,7 +852,6 @@ impl AiService {
             }
             acc
         } else {
-            // Ưu tiên REST API đã kết nối (tránh gọi nhầm CLI chưa đăng nhập hoặc Ollama chưa bật)
             let mut order = all.clone();
             order.sort_by_key(|a| match a.provider.as_str() {
                 "gemini" => 0,
@@ -880,6 +877,82 @@ impl AiService {
             Some(m) => format!("{} ({m})", chosen.label.trim()),
             None => chosen.label.trim().to_string(),
         };
+        Ok((chosen, used_label))
+    }
+
+    /// Đọc `(file_tương_đối, html_gốc)` của slide `slide_num` (1-indexed) để thử nghiệm trong RAM.
+    pub fn read_slide_html(&self, slide_num: usize) -> R<(String, String)> {
+        let d = self.inner.ops.deck().ok_or("Chưa mở bộ slide nào.")?;
+        let idx = slide_num.checked_sub(1).ok_or("Số slide không hợp lệ.")?;
+        let s = d.slides.get(idx).ok_or_else(|| format!("Không có slide {slide_num}."))?;
+        let abs = self.inner.ops.abs(&s.file)?;
+        let html = std::fs::read_to_string(&abs).map_err(|e| format!("Slide {slide_num}: {e}"))?;
+        Ok((s.file.clone(), html))
+    }
+
+    /// Chạy Skill Sandbox/Eval trên bản sao TRONG RAM của 1 slide mẫu (tuyệt đối không sửa file gốc).
+    pub async fn sandbox_eval(&self, req: crate::sandbox::SandboxRequest, cancel: CancellationToken) -> R<crate::sandbox::SandboxResult> {
+        let d = self.inner.ops.deck().ok_or("Chưa mở bộ slide nào để làm mẫu thử.")?;
+        let (slide_file, orig_html) = self.read_slide_html(req.slide_num)?;
+        let mut req = req;
+        req.slide_file = slide_file;
+        let (chosen, used_label) = self.pick_ai_account(req.account_id.as_deref()).await?;
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        crate::sandbox::run_sandbox_in_memory(
+            &chosen,
+            &used_label,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &d.root,
+            &orig_html,
+            &req,
+            cancel,
+        )
+        .await
+    }
+
+    /// Áp dụng kết quả thử nghiệm Sandbox lên slide thật, bọc trong 1 `Turn` để hoàn tác 1 chạm.
+    pub fn sandbox_apply(&self, res: &crate::sandbox::SandboxResult) -> R<String> {
+        if let Some(e) = &res.guard_error {
+            return Err(format!("Bản thử chưa qua kiểm tra an toàn: {e}"));
+        }
+        let i = &self.inner;
+        let deck = i.ops.deck().ok_or("Chưa mở bộ slide nào.")?;
+        crate::guard::check_slide(&res.after_html, &res.before_html, &deck.root, &res.slide_file)?;
+        let abs = i.ops.abs(&res.slide_file)?;
+        let turn_id = format!("sandbox-{}", rid());
+        let turn = Arc::new(Mutex::new(Turn::new(&deck.root)));
+        let touched = {
+            let mut touch = |p: &Path| {
+                turn.lock().unwrap().touch(p);
+            };
+            let wr = i.ops.write_source(&res.slide_file, &res.after_html, &res.base_hash, &mut touch);
+            let list = turn.lock().unwrap().seal();
+            wr?;
+            list
+        };
+        let mut changed = touched;
+        if !changed.contains(&abs) {
+            changed.push(abs);
+        }
+        let mut st = i.st.lock().unwrap();
+        st.turns.insert(turn_id.clone(), turn);
+        drop(st);
+        i.emit_changed(changed);
+        Ok(turn_id)
+    }
+
+    /// Rà soát chính tả Tầng 1 bằng AI (hỗ trợ cả `ReviewDepth::Spell` nhanh và `ReviewDepth::DeepLogic` sâu).
+    /// Tự bỏ qua CLI/Ollama chưa đăng nhập và ưu tiên REST API nhanh nếu người dùng chưa chọn tài khoản.
+    /// Trả `(issues, tên_model_đã_chạy)`.
+    pub async fn review_ai(&self, account_id: Option<&str>, slides: Vec<edit::spell::SlideText>, depth: crate::spell::ReviewDepth, cancel: CancellationToken) -> R<(Vec<edit::spell::TextIssue>, String)> {
+        let (chosen, used_label) = self.pick_ai_account(account_id).await?;
         let mcp = self.inner.asker_mcp().await?;
         let bin = self.inner.accounts.bin(&chosen.provider);
         let env = self.inner.accounts.env(&chosen);
