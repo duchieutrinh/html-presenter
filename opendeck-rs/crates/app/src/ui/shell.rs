@@ -75,6 +75,11 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
     let redo = icon_btn_pos(ic::BREDO, "Làm lại (Ctrl/⌘⇧Z)", a.ed.redo.then(|| Msg::EditCmd("redo", serde_json::Value::Null)), tooltip::Position::Left);
     let right = row![
         undo, redo, Space::new().width(6),
+        button(text(if a.collab.connected { "Cộng tác ●" } else { "Cộng tác" }).size(12.5).font(MEDIUM).color(if a.collab.connected { p.ok } else { p.ink }))
+            .padding([4, 10])
+            .style(if a.collab.open { rail_on } else { outline })
+            .on_press(Msg::Collab(crate::collabctl::CollabMsg::Open)),
+        Space::new().width(4),
         button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center)).padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)),
     ].spacing(4).align_y(Alignment::Center);
     column![
@@ -317,6 +322,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             item(Some(ic::BZIP), "Lưu gói .zip", Some("Mở lại để sửa tiếp"), Msg::SaveZip),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
             item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
+            item(Some(ic::BADDUP), "Cộng tác phòng…", Some("Khoá slide, góp ý ghim, <ghi-nho>"), Msg::Collab(crate::collabctl::CollabMsg::Open)),
             sep(),
             item(Some(ic::MHOME), "Về màn chính", None, Msg::Page(Page::Deck)),
         ]),

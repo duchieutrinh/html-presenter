@@ -162,6 +162,7 @@ pub struct App {
     pub spell: crate::ui::diff_review::SpellState,
     pub skills: crate::ui::skills::SkillState,
     pub vault: crate::ui::vault::VaultState,
+    pub collab: crate::collabctl::CollabState,
     pub multi_slides: std::collections::BTreeSet<usize>,
     pub select_anchor: Option<usize>,
     pub shift: bool,
@@ -271,6 +272,7 @@ pub enum Msg {
     Spell(crate::ui::diff_review::SpellMsg),
     Skill(crate::ui::skills::SkillMsg),
     Vault(crate::ui::vault::VaultMsg),
+    Collab(crate::collabctl::CollabMsg),
     ClearMultiSlides,
     AiFiles,
     AiFilesPicked(Vec<PathBuf>),
@@ -401,7 +403,7 @@ impl App {
             main, size, dirs, prefs, page: Page::Start, menu: None, side, library: vec![], videos: vec![], confirm_remove: None, spec_open: false,
             deck: None, deck_path: None, current: Arc::new(RwLock::new(None)), idx: 0, thumbs: vec![], showing: None, ppop: None,
             timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, rail_w, rail_right, settings_open: false, template_kit: None, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
-            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), vault: crate::ui::vault::VaultState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), copilot: Default::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
+            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), vault: crate::ui::vault::VaultState::default(), collab: crate::collabctl::CollabState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), copilot: Default::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
         };
         app.vault.installed_kits = ai::brandkit::list_installed_kits(&app.dirs.data);
         app.remote.relay_url = app.prefs.relay_url();
@@ -446,7 +448,7 @@ impl App {
     fn file(&self, i: usize) -> Option<String> { self.deck.as_ref().and_then(|d| d.slides.get(i)).map(|s| s.file.clone()) }
 
     /// Có lớp phủ Iced nào che vùng webview (menu, popup, lưới, hoặc đang kéo splitter) không.
-    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.settings_open || self.ai.conn.open || self.ai.pending_send.is_some() || self.spell.open || self.skills.open || (self.vault.open && self.page != Page::Vault) || self.guide.is_some() || self.drag_split.is_some() }
+    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.settings_open || self.collab.open || self.ai.conn.open || self.ai.pending_send.is_some() || self.spell.open || self.skills.open || (self.vault.open && self.page != Page::Vault) || self.guide.is_some() || self.drag_split.is_some() }
 
     /// Webview mong muốn: (chỗ, cửa sổ, vùng, hiện?, file, tải sẵn, bước, lớp phủ, ô gõ số)
     #[allow(clippy::type_complexity)]
@@ -1128,6 +1130,7 @@ impl App {
         }
         if name == "Escape" && self.ai.pending_send.is_some() { return self.update(Msg::AiCancelSend) }
         if name == "Escape" && self.settings_open { self.settings_open = false; return self.sync() }
+        if name == "Escape" && self.collab.open { return self.update(Msg::Collab(crate::collabctl::CollabMsg::Close)) }
         if name == "Escape" && self.vault.open { return self.update(Msg::Vault(crate::ui::vault::VaultMsg::Close)) }
         if name == "Escape" && self.skills.open { return self.update(Msg::Skill(crate::ui::skills::SkillMsg::Close)) }
         if name == "Escape" && self.spell.open { return self.update(Msg::Spell(crate::ui::diff_review::SpellMsg::Close)) }
@@ -1574,6 +1577,7 @@ impl App {
             Msg::Spell(m) => crate::ui::diff_review::update(self, m),
             Msg::Skill(m) => crate::ui::skills::update(self, m),
             Msg::Vault(m) => crate::ui::vault::update(self, m),
+            Msg::Collab(m) => crate::collabctl::handle(self, m),
             Msg::ClearMultiSlides => { self.multi_slides.clear(); Task::none() }
             Msg::AiFiles => Task::perform(async {
                 rfd::AsyncFileDialog::new().set_title("Đính kèm").add_filter("Tài liệu, ảnh", &["pdf", "docx", "pptx", "xlsx", "txt", "md", "csv", "png", "jpg", "jpeg", "webp", "gif"])
@@ -2002,6 +2006,7 @@ impl App {
         }
         t.push(self.ac_poll());
         self.gamma_poll();
+        t.push(crate::collabctl::tick_heartbeat(self));
         crate::ui::diff_review::tick_status(self);
         if self.ed.notes_at.is_some_and(|at| at.elapsed() > Duration::from_millis(800)) { self.save_notes() }
         if self.ed.saved.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) { self.ed.saved = None }
