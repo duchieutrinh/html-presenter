@@ -18,6 +18,7 @@ pub enum VaultTab {
     Library,
     Suggest,
     BrandKit,
+    BrandKitAi,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,6 +85,22 @@ pub enum VaultMsg {
     KitImportCancel,
     KitImportInstall,
     KitRemove(String),
+    // Tạo Brand Kit (.odkit) cùng AI
+    KitAiBrief(String),
+    KitAiHintName(String),
+    KitAiHintColors(String),
+    KitAiRun,
+    KitAiCancel,
+    KitAiDone(Result<ai::brandkit_ai::BrandKitDraft, String>),
+    KitAiEditName(String),
+    KitAiEditColors(String),
+    KitAiEditFonts(String),
+    KitAiEditCss(text_editor::Action),
+    KitAiEditSkill(text_editor::Action),
+    KitAiDropItem(usize),
+    KitAiInstall,
+    KitAiExport,
+    KitAiExportTo(Option<PathBuf>),
 }
 
 pub struct VaultForm {
@@ -133,6 +150,18 @@ pub struct VaultState {
     pub kit_pending_bytes: Option<Vec<u8>>,
     pub kit_pending_preview: Option<ai::brandkit::BrandKitPreview>,
     pub installed_kits: Vec<ai::brandkit::InstalledBrandKit>,
+    // AI Brand Kit Studio
+    pub kit_ai_brief: String,
+    pub kit_ai_hint_name: String,
+    pub kit_ai_hint_colors: String,
+    pub kit_ai_running: bool,
+    pub kit_ai_cancel: Option<ai::CancellationToken>,
+    pub kit_ai_draft: Option<ai::brandkit_ai::BrandKitDraft>,
+    pub kit_ai_colors_edit: String,
+    pub kit_ai_fonts_edit: String,
+    pub kit_ai_css: text_editor::Content,
+    pub kit_ai_skill: text_editor::Content,
+    kit_ai_svg_cache: HashMap<usize, svg::Handle>,
 }
 
 impl Default for VaultState {
@@ -171,6 +200,17 @@ impl Default for VaultState {
             kit_pending_bytes: None,
             kit_pending_preview: None,
             installed_kits: Vec::new(),
+            kit_ai_brief: String::new(),
+            kit_ai_hint_name: String::new(),
+            kit_ai_hint_colors: String::new(),
+            kit_ai_running: false,
+            kit_ai_cancel: None,
+            kit_ai_draft: None,
+            kit_ai_colors_edit: String::new(),
+            kit_ai_fonts_edit: String::new(),
+            kit_ai_css: text_editor::Content::new(),
+            kit_ai_skill: text_editor::Content::new(),
+            kit_ai_svg_cache: HashMap::new(),
         }
     }
 }
@@ -817,6 +857,183 @@ pub fn update(a: &mut App, msg: VaultMsg) -> iced::Task<Msg> {
             }
             iced::Task::none()
         }
+        VaultMsg::KitAiBrief(s) => { a.vault.kit_ai_brief = s; iced::Task::none() }
+        VaultMsg::KitAiHintName(s) => { a.vault.kit_ai_hint_name = s; iced::Task::none() }
+        VaultMsg::KitAiHintColors(s) => { a.vault.kit_ai_hint_colors = s; iced::Task::none() }
+        VaultMsg::KitAiRun => {
+            if a.vault.kit_ai_running {
+                return iced::Task::none();
+            }
+            let brief = a.vault.kit_ai_brief.trim().to_string();
+            if brief.is_empty() {
+                a.vault.error = Some("Nhập mô tả ngắn về thương hiệu trước khi nhờ AI thiết kế.".into());
+                return iced::Task::none();
+            }
+            let rp = ai::router::RouterPrefs {
+                slot_strong: a.prefs.ai_slot_strong(),
+                slot_fast: a.prefs.ai_slot_fast(),
+                auto_route: a.prefs.ai_auto_route(),
+                low_spec_mode: a.prefs.low_spec_mode(),
+                confirm_threshold: a.prefs.ai_confirm_threshold(),
+            };
+            let avail: HashMap<String, Vec<String>> = a
+                .ai
+                .conn
+                .models
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().map(|(mid, _)| mid.clone()).collect()))
+                .collect();
+            let pref_acc = (!a.ai.account.is_empty()).then(|| a.ai.account.clone());
+            let hint_name = a.vault.kit_ai_hint_name.clone();
+            let hint_colors = a.vault.kit_ai_hint_colors.clone();
+            let author = a.vault.kit_author.clone();
+            let cancel = ai::CancellationToken::new();
+            a.vault.kit_ai_running = true;
+            a.vault.kit_ai_cancel = Some(cancel.clone());
+            a.vault.error = None;
+            a.vault.status = Some("Đang nhờ AI phác thảo Brand Kit .odkit (màu, font, CSS, kỹ năng, SVG mẫu)…".into());
+            let svc = a.ai.svc.clone();
+            iced::Task::perform(
+                async move { svc.generate_brand_kit(&rp, pref_acc.as_deref(), &avail, brief, hint_name, hint_colors, author, cancel).await },
+                |r| Msg::Vault(VaultMsg::KitAiDone(r)),
+            )
+        }
+        VaultMsg::KitAiCancel => {
+            if let Some(c) = a.vault.kit_ai_cancel.take() {
+                c.cancel();
+            }
+            a.vault.kit_ai_running = false;
+            a.vault.status = Some("Đã dừng tạo Brand Kit.".into());
+            iced::Task::none()
+        }
+        VaultMsg::KitAiDone(res) => {
+            a.vault.kit_ai_running = false;
+            a.vault.kit_ai_cancel = None;
+            match res {
+                Ok(d) => {
+                    a.vault.kit_ai_colors_edit = d.colors.join(", ");
+                    a.vault.kit_ai_fonts_edit = d.fonts.join(", ");
+                    a.vault.kit_ai_css = text_editor::Content::with_text(&d.style_css);
+                    a.vault.kit_ai_skill = text_editor::Content::with_text(&d.skill_body);
+                    a.vault.kit_ai_svg_cache.clear();
+                    for (idx, it) in d.vault_items.iter().enumerate() {
+                        if it.kind == "svg" {
+                            a.vault.kit_ai_svg_cache.insert(idx, svg::Handle::from_memory(it.content.as_bytes().to_vec()));
+                        }
+                    }
+                    let dropped = d.dropped_unsafe_items;
+                    let note = if dropped > 0 { format!(" (đã tự loại {dropped} mục không an toàn)") } else { String::new() };
+                    a.vault.status = Some(format!("AI ({}) đã tạo bản nháp trong {:.1}s · ~{} token{note}. Xem/chỉnh rồi cài hoặc xuất .odkit.", d.model_short, d.elapsed_ms as f64 / 1000.0, d.est_tokens));
+                    a.vault.error = None;
+                    a.vault.kit_ai_draft = Some(d);
+                }
+                Err(e) => {
+                    a.vault.status = None;
+                    a.vault.error = Some(e);
+                }
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiEditName(s) => {
+            if let Some(d) = &mut a.vault.kit_ai_draft {
+                d.name = s;
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiEditColors(s) => {
+            a.vault.kit_ai_colors_edit = s.clone();
+            if let Some(d) = &mut a.vault.kit_ai_draft {
+                d.colors = s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiEditFonts(s) => {
+            a.vault.kit_ai_fonts_edit = s.clone();
+            if let Some(d) = &mut a.vault.kit_ai_draft {
+                d.fonts = s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiEditCss(act) => {
+            a.vault.kit_ai_css.perform(act);
+            if let Some(d) = &mut a.vault.kit_ai_draft {
+                d.style_css = a.vault.kit_ai_css.text();
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiEditSkill(act) => {
+            a.vault.kit_ai_skill.perform(act);
+            if let Some(d) = &mut a.vault.kit_ai_draft {
+                d.skill_body = a.vault.kit_ai_skill.text();
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiDropItem(idx) => {
+            if let Some(d) = &mut a.vault.kit_ai_draft {
+                if idx < d.vault_items.len() {
+                    d.vault_items.remove(idx);
+                    a.vault.kit_ai_svg_cache.clear();
+                    for (i, it) in d.vault_items.iter().enumerate() {
+                        if it.kind == "svg" {
+                            a.vault.kit_ai_svg_cache.insert(i, svg::Handle::from_memory(it.content.as_bytes().to_vec()));
+                        }
+                    }
+                }
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiInstall => {
+            let Some(draft) = a.vault.kit_ai_draft.clone() else { return iced::Task::none() };
+            match ai::brandkit_ai::draft_to_odkit_bytes(&draft) {
+                Ok((_, bytes)) => {
+                    let lib = a.ai.svc.library();
+                    let v = Vault::new(&a.dirs.data);
+                    match ai::brandkit::install_odkit_bytes(&bytes, &a.dirs.data, &lib, &v) {
+                        Ok(rep) => {
+                            a.vault.refresh(&a.dirs.data);
+                            a.vault.installed_kits = ai::brandkit::list_installed_kits(&a.dirs.data);
+                            a.skills.list = lib.list();
+                            a.vault.error = None;
+                            a.vault.status = Some(format!(
+                                "Đã cài Brand Kit \"{}\" vào máy: {} kỹ năng, {} tài sản Kho, {} style.",
+                                rep.name, rep.skills_imported.len(), rep.vault_imported, rep.style_files_saved
+                            ));
+                        }
+                        Err(e) => a.vault.error = Some(e),
+                    }
+                }
+                Err(e) => a.vault.error = Some(e),
+            }
+            iced::Task::none()
+        }
+        VaultMsg::KitAiExport => {
+            let Some(draft) = &a.vault.kit_ai_draft else { return iced::Task::none() };
+            let fname = format!("{}.odkit", ai::brandkit::slugify(&draft.name));
+            iced::Task::perform(
+                async move {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Xuất Brand Kit do AI tạo (.odkit)")
+                        .set_file_name(fname)
+                        .add_filter("OpenDeck Brand Kit", &["odkit"])
+                        .save_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |p| Msg::Vault(VaultMsg::KitAiExportTo(p)),
+            )
+        }
+        VaultMsg::KitAiExportTo(None) => iced::Task::none(),
+        VaultMsg::KitAiExportTo(Some(out_path)) => {
+            let Some(draft) = a.vault.kit_ai_draft.clone() else { return iced::Task::none() };
+            match ai::brandkit_ai::draft_to_odkit_bytes(&draft).and_then(|(m, b)| std::fs::write(&out_path, b).map(|_| m).map_err(|e| e.to_string())) {
+                Ok(m) => {
+                    a.vault.error = None;
+                    a.vault.status = Some(format!("Đã xuất Brand Kit \"{}\" ra {}", m.name, out_path.display()));
+                }
+                Err(e) => a.vault.error = Some(e),
+            }
+            iced::Task::none()
+        }
     }
 }
 
@@ -1071,23 +1288,56 @@ fn asset_card<'a>(a: &'a App, it: &'a VaultItem) -> Element<'a, Msg> {
     .into()
 }
 
+/// Giao diện đầy đủ khi mở mục **Kho & Brand Kit** từ thanh rail (`Page::Vault`).
+pub fn page_view(a: &App) -> Element<'_, Msg> {
+    let p = pal();
+    container(vault_body(a, true)).padding(24).width(Length::Fill).height(Length::Fill).style(fill(p.bg)).into()
+}
+
 pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     if !a.vault.open {
         return None;
     }
     let p = pal();
+    let mw = (a.size.width * 0.90).clamp(580.0, 980.0);
+    let mh = (a.size.height * 0.86).clamp(420.0, 780.0);
+    let modal = container(vault_body(a, false))
+        .width(mw)
+        .height(mh)
+        .padding(20)
+        .style(pop(p.surface, p.line));
+
+    let bg = mouse_area(
+        container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Color::from_rgba8(0, 0, 0, 0.35).into()),
+                border: Border::default(),
+                ..Default::default()
+            }),
+    )
+    .on_press(Msg::Vault(VaultMsg::Close));
+
+    Some(stack![bg, container(modal).center_x(Length::Fill).center_y(Length::Fill)].into())
+}
+
+fn vault_body(a: &App, full_page: bool) -> Element<'_, Msg> {
+    let p = pal();
     let vt = &a.vault;
 
-    let head = row![
+    let mut head = row![
         column![
-            text("Kho tài sản offline (Asset Vault)").size(18).font(BOLD).color(p.ink),
-            text("Lưu cục bộ SVG, block HTML sạch và ảnh (≤ 5 MB) · Chèn trực tiếp 0 token · Sẵn đóng gói .odkit").size(12.5).color(p.muted),
+            text(if full_page { "Kho tài sản & Brand Kit" } else { "Kho tài sản offline (Asset Vault)" }).size(if full_page { 24 } else { 18 }).font(BOLD).color(p.ink),
+            text("Lưu cục bộ SVG, block HTML sạch, ảnh (≤ 5 MB) · Brand Kit .odkit & đồng sáng tạo cùng AI").size(12.5).color(p.muted),
         ]
         .spacing(2)
         .width(Length::Fill),
-        button(text("×").size(18).color(p.muted)).padding([2, 10]).style(flat).on_press(Msg::Vault(VaultMsg::Close)),
     ]
     .align_y(Alignment::Center);
+    if !full_page {
+        head = head.push(button(text("×").size(18).color(p.muted)).padding([2, 10]).style(flat).on_press(Msg::Vault(VaultMsg::Close)));
+    }
 
     let tabs_bar = row![
         chip(format!("Kho của bạn ({})", vt.items.len()), vt.tab == VaultTab::Library, Msg::Vault(VaultMsg::Tab(VaultTab::Library))),
@@ -1105,6 +1355,7 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
             vt.tab == VaultTab::BrandKit,
             Msg::Vault(VaultMsg::Tab(VaultTab::BrandKit)),
         ),
+        chip("✨ Tạo với AI", vt.tab == VaultTab::BrandKitAi, Msg::Vault(VaultMsg::Tab(VaultTab::BrandKitAi))),
         Space::new().width(Length::Fill),
     ]
     .spacing(6)
@@ -1434,6 +1685,112 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
             button(text("Đóng").size(13)).padding([7, 14]).style(outline).on_press(Msg::Vault(VaultMsg::Close)),
         ]);
         wrap.height(Length::Fill).into()
+    } else if vt.tab == VaultTab::BrandKitAi {
+        let mut col = Column::new().spacing(12);
+        let form = column![
+            text("Mô tả thương hiệu để AI đồng sáng tạo gói .odkit").size(14.5).font(SEMI).color(p.ink),
+            text_input("Vd: Trung tâm đào tạo AI cho sinh viên, phong cách trẻ trung, rõ ràng, nền sáng tương phản cao…", &vt.kit_ai_brief)
+                .on_input(|s| Msg::Vault(VaultMsg::KitAiBrief(s)))
+                .on_submit(Msg::Vault(VaultMsg::KitAiRun))
+                .padding([8, 10])
+                .size(13)
+                .style(input),
+            row![
+                text_input("Tên gợi ý (tuỳ chọn)", &vt.kit_ai_hint_name)
+                    .on_input(|s| Msg::Vault(VaultMsg::KitAiHintName(s)))
+                    .padding([7, 10])
+                    .size(12.5)
+                    .width(Length::FillPortion(1))
+                    .style(input),
+                text_input("Màu ưu tiên (tuỳ chọn, vd: #0f172a, #2563eb)", &vt.kit_ai_hint_colors)
+                    .on_input(|s| Msg::Vault(VaultMsg::KitAiHintColors(s)))
+                    .padding([7, 10])
+                    .size(12.5)
+                    .width(Length::FillPortion(1))
+                    .style(input),
+                if vt.kit_ai_running {
+                    button(text("Dừng").size(13).font(SEMI)).padding([7, 16]).style(outline).on_press(Msg::Vault(VaultMsg::KitAiCancel))
+                } else {
+                    button(text("✨ Tạo Brand Kit bằng AI").size(13).font(SEMI)).padding([7, 16]).style(ink_pill).on_press(Msg::Vault(VaultMsg::KitAiRun))
+                },
+            ].spacing(8).align_y(Alignment::Center),
+        ].spacing(8);
+        col = col.push(container(form).padding(12).width(Length::Fill).style(panel(p.surface, 10.0, Some(p.line2))));
+
+        if let Some(d) = &vt.kit_ai_draft {
+            let mut swatches = Row::new().spacing(6).align_y(Alignment::Center);
+            for hex in &d.colors {
+                if let Some(c) = parse_hex_color(hex) {
+                    swatches = swatches.push(
+                        row![
+                            container(Space::new()).width(18).height(18).style(panel(c, 4.0, Some(p.line2))),
+                            text(hex.as_str()).size(11).color(p.muted),
+                        ].spacing(4).align_y(Alignment::Center),
+                    );
+                }
+            }
+            let mut draft_box = column![
+                row![
+                    text("Bản nháp Brand Kit (có thể chỉnh trước khi lưu)").size(14).font(SEMI).color(p.ink),
+                    Space::new().width(Length::Fill),
+                    text(format!("{} · {} SVG/HTML", d.model_short, d.vault_items.len())).size(11.5).color(p.muted),
+                ].align_y(Alignment::Center),
+                text_input("Tên Brand Kit", &d.name).on_input(|s| Msg::Vault(VaultMsg::KitAiEditName(s))).padding([7, 10]).size(13).style(input),
+                swatches.wrap(),
+                row![
+                    text_input("Bảng màu hex (ngăn dấu phẩy)", &vt.kit_ai_colors_edit).on_input(|s| Msg::Vault(VaultMsg::KitAiEditColors(s))).padding([6, 9]).size(12.5).width(Length::FillPortion(1)).style(input),
+                    text_input("Font (ngăn dấu phẩy)", &vt.kit_ai_fonts_edit).on_input(|s| Msg::Vault(VaultMsg::KitAiEditFonts(s))).padding([6, 9]).size(12.5).width(Length::FillPortion(1)).style(input),
+                ].spacing(8),
+                text("style/theme.css").size(11.5).font(BOLD).color(p.muted),
+                container(text_editor(&vt.kit_ai_css).on_action(|a| Msg::Vault(VaultMsg::KitAiEditCss(a))).size(12).height(76).padding([6, 8]).style(editor_plain)).style(panel(p.surface2, 8.0, Some(p.line2))),
+                text(format!("skills/{}/SKILL.md", ai::brandkit::slugify(&d.skill_name))).size(11.5).font(BOLD).color(p.muted),
+                container(text_editor(&vt.kit_ai_skill).on_action(|a| Msg::Vault(VaultMsg::KitAiEditSkill(a))).size(12).height(88).padding([6, 8]).style(editor_plain)).style(panel(p.surface2, 8.0, Some(p.line2))),
+            ].spacing(7);
+
+            if !d.vault_items.is_empty() {
+                draft_box = draft_box.push(text("Tài sản mẫu đã lọc an toàn (guard::scan)").size(11.5).font(BOLD).color(p.muted));
+                for (i, it) in d.vault_items.iter().enumerate() {
+                    let preview: Element<Msg> = if let Some(h) = vt.kit_ai_svg_cache.get(&i) {
+                        svg(h.clone()).width(48).height(48).content_fit(ContentFit::Contain).into()
+                    } else {
+                        container(text("HTML").size(10.5).font(BOLD).color(p.muted)).center(48).style(panel(p.surface2, 6.0, Some(p.line))).into()
+                    };
+                    draft_box = draft_box.push(
+                        container(
+                            row![
+                                preview,
+                                column![
+                                    text(it.name.as_str()).size(12.5).font(SEMI).color(p.ink),
+                                    text(format!("{} · {}", it.kind.to_uppercase(), it.tags.join(", "))).size(11).color(p.muted),
+                                ].spacing(2).width(Length::Fill),
+                                button(text("Bỏ").size(11.5).color(p.danger)).padding([4, 8]).style(outline).on_press(Msg::Vault(VaultMsg::KitAiDropItem(i))),
+                            ].spacing(10).align_y(Alignment::Center),
+                        ).padding([6, 10]).width(Length::Fill).style(panel(p.surface2, 8.0, Some(p.line))),
+                    );
+                }
+            }
+            draft_box = draft_box.push(row![
+                Space::new().width(Length::Fill),
+                button(text("Xuất file .odkit…").size(12.5).font(SEMI)).padding([7, 14]).style(outline).on_press(Msg::Vault(VaultMsg::KitAiExport)),
+                button(text("Cài đặt vào máy").size(12.5).font(SEMI)).padding([7, 16]).style(ink_pill).on_press(Msg::Vault(VaultMsg::KitAiInstall)),
+            ].spacing(8));
+            col = col.push(container(draft_box).padding(12).width(Length::Fill).style(panel(p.surface, 10.0, Some(p.line2))));
+        }
+
+        let mut wrap = Column::new().spacing(8);
+        if let Some(e) = &vt.error {
+            wrap = wrap.push(container(text(e.as_str()).size(12.5).color(p.danger)).padding([7, 12]).width(Length::Fill).style(panel(p.danger_bg, 8.0, Some(p.danger_line))));
+        } else if let Some(s) = &vt.status {
+            wrap = wrap.push(container(text(s.as_str()).size(12.5).color(p.ok)).padding([7, 12]).width(Length::Fill).style(panel(p.surface2, 8.0, Some(p.line2))));
+        }
+        wrap = wrap.push(scrollable(col.padding(iced::Padding { top: 2.0, right: 6.0, bottom: 4.0, left: 0.0 })).height(Length::Fill));
+        if !full_page {
+            wrap = wrap.push(row![
+                Space::new().width(Length::Fill),
+                button(text("Đóng").size(13)).padding([7, 14]).style(outline).on_press(Msg::Vault(VaultMsg::Close)),
+            ]);
+        }
+        wrap.height(Length::Fill).into()
     } else {
         let filtered = vault::filter_items(&vt.items, &vt.search, vt.kind_filter, vt.tag_filter.as_deref());
 
@@ -1526,33 +1883,31 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
         .into()
     };
 
-    let mw = (a.size.width * 0.90).clamp(580.0, 980.0);
-    let mh = (a.size.height * 0.86).clamp(420.0, 780.0);
-    let modal = container(
-        column![
-            head,
-            tabs_bar,
-            container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
-            inner,
-        ]
-        .spacing(10)
-        .width(mw)
-        .height(mh),
-    )
-    .padding(20)
-    .style(pop(p.surface, p.line));
+    column![
+        head,
+        tabs_bar,
+        container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
+        inner,
+    ]
+    .spacing(10)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
 
-    let bg = mouse_area(
-        container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Color::from_rgba8(0, 0, 0, 0.35).into()),
-                border: Border::default(),
-                ..Default::default()
-            }),
-    )
-    .on_press(Msg::Vault(VaultMsg::Close));
-
-    Some(stack![bg, container(modal).center_x(Length::Fill).center_y(Length::Fill)].into())
+fn parse_hex_color(raw: &str) -> Option<Color> {
+    let h = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if h.len() == 6 {
+        let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+        Some(Color::from_rgb8(r, g, b))
+    } else if h.len() == 3 {
+        let r = u8::from_str_radix(&h[0..1], 16).ok()? * 17;
+        let g = u8::from_str_radix(&h[1..2], 16).ok()? * 17;
+        let b = u8::from_str_radix(&h[2..3], 16).ok()? * 17;
+        Some(Color::from_rgb8(r, g, b))
+    } else {
+        None
+    }
 }

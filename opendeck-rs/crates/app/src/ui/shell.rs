@@ -3,7 +3,7 @@
 use super::icons as ic;
 use super::style::*;
 use crate::app::{App, Menu, Msg, Page, XState};
-use crate::layout::{HEADER, RAIL};
+use crate::layout::{self, HEADER};
 use iced::widget::{button, column, container, mouse_area, row, stack, text, tooltip, Column, Space};
 #[allow(unused_imports)]
 use serde_json;
@@ -126,26 +126,126 @@ pub fn header(a: &App) -> Element<'_, Msg> {
     ].into()
 }
 
-fn rail_btn<'a>(src: &'static str, tip: &'a str, on: bool, m: Msg) -> Element<'a, Msg> {
+fn rail_btn<'a>(src: &'static str, label: &'a str, on: bool, expanded: bool, m: Msg) -> Element<'a, Msg> {
     let p = pal();
-    let b = button(container(icon(src, 20.0, if on { p.ink } else { p.ico })).center(36)).padding(0).width(36).height(36).style(if on { rail_on } else { flat }).on_press(m);
-    tooltip(b, container(text(tip).size(12)).padding([4, 8]).style(tip_box()), tooltip::Position::Right).into()
+    let ico = icon(src, 19.0, if on { p.ink } else { p.ico });
+    if expanded {
+        let content = row![ico, text(label).size(13).font(if on { SEMI } else { MEDIUM }).color(if on { p.ink } else { p.muted }).wrapping(iced::widget::text::Wrapping::None)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        button(container(content).width(Length::Fill).align_x(Alignment::Start))
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(if on { rail_on } else { flat })
+            .on_press(m)
+            .into()
+    } else {
+        let b = button(container(ico).center(36))
+            .padding(0)
+            .width(36)
+            .height(36)
+            .style(if on { rail_on } else { flat })
+            .on_press(m);
+        let pos = tooltip::Position::Right;
+        tooltip(b, container(text(label).size(12)).padding([4, 8]).style(tip_box()), pos).into()
+    }
 }
 
-/// Rail biểu tượng bên trái.
+/// Rail điều hướng có thể kéo co dãn (56–220px), tự hiện nhãn khi đủ rộng và đặt được bên Trái/Phải.
 pub fn rail(a: &App) -> Element<'_, Msg> {
     let p = pal();
+    let rw = a.rail_w.clamp(layout::RAIL_MIN, layout::RAIL_MAX);
+    let expanded = rw >= layout::RAIL_LABEL_THRESHOLD;
+    let body_w = (rw - layout::SPLIT_HIT).max(46.0);
     let col = column![
-        rail_btn(ic::HOME, "Trang chủ", a.page == Page::Start, Msg::Page(Page::Start)),
-        rail_btn(ic::SLIDES, "Slides của tôi", a.page == Page::Slides, Msg::Page(Page::Slides)),
-        rail_btn(ic::VIDEOS, "Videos của tôi", a.page == Page::Videos, Msg::Page(Page::Videos)),
+        rail_btn(ic::HOME, "Trang chủ", a.page == Page::Start, expanded, Msg::Page(Page::Start)),
+        rail_btn(ic::SLIDES, "Slides của tôi", a.page == Page::Slides, expanded, Msg::Page(Page::Slides)),
+        rail_btn(ic::VIDEOS, "Videos của tôi", a.page == Page::Videos, expanded, Msg::Page(Page::Videos)),
+        rail_btn(ic::BZIP, "Kho & Brand Kit", a.page == Page::Vault, expanded, Msg::Page(Page::Vault)),
         Space::new().height(Length::Fill),
-        rail_btn(ic::BHELP, "Hướng dẫn sử dụng", false, Msg::Guide(crate::app::Guide::Open)),
-    ].spacing(4).padding([10, 10]).align_x(Alignment::Center);
-    row![
-        container(col).width(RAIL - 1.0).height(Length::Fill).style(fill(p.bg)),
-        container(Space::new()).width(1).height(Length::Fill).style(fill(p.hair)),
-    ].into()
+        rail_btn(ic::AIGEAR, "Cài đặt", a.settings_open, expanded, Msg::SettingsOpen(true)),
+        rail_btn(ic::BHELP, "Hướng dẫn sử dụng", false, expanded, Msg::Guide(crate::app::Guide::Open)),
+    ]
+    .spacing(4)
+    .padding(if expanded { [10, 8] } else { [10, 5] })
+    .align_x(if expanded { Alignment::Start } else { Alignment::Center });
+
+    let panel_el = container(col).width(body_w).height(Length::Fill).style(fill(p.bg));
+    let splitter = super::deckview::v_splitter(a, crate::app::DragSplit::Rail, p.hair);
+    if a.rail_right {
+        row![splitter, panel_el].width(rw).height(Length::Fill).into()
+    } else {
+        row![panel_el, splitter].width(rw).height(Length::Fill).into()
+    }
+}
+
+/// Hộp thoại Cài đặt gọn: chọn vị trí đặt thanh rail (Trái / Phải) và độ rộng nhanh.
+pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
+    if !a.settings_open {
+        return None;
+    }
+    let p = pal();
+    let pick_btn = |label: &'static str, on: bool, m: Msg| -> Element<Msg> {
+        button(container(text(label).size(13).font(if on { SEMI } else { MEDIUM }).color(if on { p.acc } else { p.muted })).center_x(Length::Fill))
+            .width(Length::Fill)
+            .padding([9, 12])
+            .style(move |_, st| {
+                let pp = pal();
+                button::Style {
+                    background: Some(if on { pp.acc_soft } else if matches!(st, button::Status::Hovered) { pp.hov } else { pp.surface2 }.into()),
+                    border: Border { color: if on { pp.acc } else { pp.line2 }, width: 1.0, radius: 9.0.into() },
+                    text_color: if on { pp.acc } else { pp.muted },
+                    ..Default::default()
+                }
+            })
+            .on_press(m)
+            .into()
+    };
+    let modal = container(
+        column![
+            row![
+                column![
+                    text("Cài đặt giao diện").size(17).font(BOLD).color(p.ink),
+                    text("Tự động lưu vào prefs.json").size(12).color(p.muted),
+                ].spacing(2).width(Length::Fill),
+                button(text("×").size(18).color(p.muted)).padding([2, 10]).style(flat).on_press(Msg::SettingsOpen(false)),
+            ].align_y(Alignment::Center),
+            container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
+            column![
+                text("VỊ TRÍ THANH ĐIỀU HƯỚNG (RAIL)").size(11.5).font(BOLD).color(p.muted),
+                row![
+                    pick_btn("Cạnh trái", !a.rail_right, Msg::SetRailSide(false)),
+                    pick_btn("Cạnh phải", a.rail_right, Msg::SetRailSide(true)),
+                ].spacing(8),
+            ].spacing(6),
+            column![
+                text(format!("ĐỘ RỘNG THANH RAIL ({:.0}px)", a.rail_w)).size(11.5).font(BOLD).color(p.muted),
+                row![
+                    pick_btn("Gọn (56px)", a.rail_w < layout::RAIL_LABEL_THRESHOLD, Msg::SetRailWidth(layout::RAIL_MIN)),
+                    pick_btn("Mở rộng hiện nhãn (188px)", a.rail_w >= layout::RAIL_LABEL_THRESHOLD, Msg::SetRailWidth(188.0)),
+                ].spacing(8),
+                text("Mẹo: bạn cũng có thể kéo trực tiếp cạnh thanh rail để co dãn tự do.").size(11.5).color(p.muted2),
+            ].spacing(6),
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Tài khoản AI…").size(13)).padding([7, 14]).style(outline).on_press(Msg::Ac(crate::app::Ac::Open)),
+                button(text("Đóng").size(13).font(SEMI)).padding([7, 16]).style(ink_pill).on_press(Msg::SettingsOpen(false)),
+            ].spacing(8),
+        ]
+        .spacing(14)
+        .width(440),
+    )
+    .padding(20)
+    .style(pop(p.surface, p.line));
+
+    let bg = mouse_area(
+        container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
+            background: Some(iced::Color::from_rgba8(0, 0, 0, 0.35).into()),
+            ..Default::default()
+        }),
+    )
+    .on_press(Msg::SettingsOpen(false));
+    Some(stack![bg, container(modal).center_x(Length::Fill).center_y(Length::Fill)].into())
 }
 
 fn item<'a>(icon_src: Option<&'static str>, title: &'a str, sub: Option<&'a str>, m: Msg) -> Element<'a, Msg> {
@@ -281,8 +381,9 @@ fn ai_menu(a: &App) -> Option<Element<'_, Msg>> {
         container(if a.gm.selected { Element::from(icon(ic::CHECK, 15.0, p_col.acc)) } else { Space::new().into() }).width(18),
     ].spacing(10).align_y(Alignment::Center)).width(Length::Fill).padding([7, 10]).style(menu_item).on_press(Msg::Gm(crate::app::Gm::Select(true))));
     c = c.push(sep()).push(item(Some(ic::AIGEAR), "Cài đặt AI, mô hình mặc định…", None, Msg::Ac(crate::app::Ac::Open)));
-    let avail = a.size.width - RAIL;
-    let left = RAIL + ((avail - 820.0) / 2.0).max(24.0) + 8.0 + 112.0;
+    let avail = a.size.width - a.rail_w;
+    let rail_off = if a.rail_right { 0.0 } else { a.rail_w };
+    let left = rail_off + ((avail - 820.0) / 2.0).max(24.0) + 8.0 + 112.0;
     let top = HEADER + 56.0 + 38.0 + 24.0 + 8.0 + 92.0 + 6.0 + 40.0 + if a.error.is_some() { 60.0 } else { 0.0 };
     let boxed = container(scrollable_opt(c)).width(370).padding(6).style(pop(p_col.surface, p_col.line));
     let layer = column![Space::new().height(top), row![Space::new().width(left.min(a.size.width - 382.0).max(8.0)), boxed]];

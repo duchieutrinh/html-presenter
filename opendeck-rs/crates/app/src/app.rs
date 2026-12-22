@@ -22,11 +22,11 @@ use std::sync::{mpsc, Arc, RwLock};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page { Start, Slides, Videos, Deck, Edit }
+pub enum Page { Start, Slides, Videos, Vault, Deck, Edit }
 
 /// Cạnh panel đang kéo thả để đổi kích thước tự do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DragSplit { DeckLeft, EditLeft, EditRight, Notes }
+pub enum DragSplit { Rail, DeckLeft, EditLeft, EditRight, Notes }
 
 /// Menu thả xuống trên thanh trên.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +146,9 @@ pub struct App {
     pub ai_files: Vec<PathBuf>,
     pub notes_size: f32,
     pub notes_ratio: f32,
+    pub rail_w: f32,
+    pub rail_right: bool,
+    pub settings_open: bool,
     pub deck_left_ratio: f32,
     pub edit_left_ratio: f32,
     pub edit_right_ratio: f32,
@@ -208,6 +211,9 @@ pub enum Msg {
     Page(Page),
     Menu(Option<Menu>),
     SetTheme(crate::ui::style::ThemeId),
+    SettingsOpen(bool),
+    SetRailSide(bool),
+    SetRailWidth(f32),
     ToggleSide,
     PickFolder,
     PickFile,
@@ -381,6 +387,8 @@ impl App {
         let arg = std::env::args_os().nth(1).map(PathBuf::from);
         let notes_size = prefs.notes_size();
         let notes_ratio = prefs.notes_ratio();
+        let rail_w = prefs.rail_width();
+        let rail_right = prefs.rail_right();
         let deck_left_ratio = prefs.deck_left_ratio();
         let edit_left_ratio = prefs.edit_left_ratio();
         let edit_right_ratio = prefs.edit_right_ratio();
@@ -388,7 +396,7 @@ impl App {
         let mut app = App {
             main, size, dirs, prefs, page: Page::Start, menu: None, side, library: vec![], videos: vec![], confirm_remove: None, spec_open: false,
             deck: None, deck_path: None, current: Arc::new(RwLock::new(None)), idx: 0, thumbs: vec![], showing: None, ppop: None,
-            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
+            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, rail_w, rail_right, settings_open: false, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
             export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), vault: crate::ui::vault::VaultState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), copilot: Default::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
         };
         app.remote.relay_url = app.prefs.relay_url();
@@ -433,7 +441,7 @@ impl App {
     fn file(&self, i: usize) -> Option<String> { self.deck.as_ref().and_then(|d| d.slides.get(i)).map(|s| s.file.clone()) }
 
     /// Có lớp phủ Iced nào che vùng webview (menu, popup, lưới, hoặc đang kéo splitter) không.
-    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.ai.conn.open || self.ai.pending_send.is_some() || self.spell.open || self.skills.open || self.vault.open || self.guide.is_some() || self.drag_split.is_some() }
+    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.settings_open || self.ai.conn.open || self.ai.pending_send.is_some() || self.spell.open || self.skills.open || (self.vault.open && self.page != Page::Vault) || self.guide.is_some() || self.drag_split.is_some() }
 
     /// Webview mong muốn: (chỗ, cửa sổ, vùng, hiện?, file, tải sẵn, bước, lớp phủ, ô gõ số)
     #[allow(clippy::type_complexity)]
@@ -449,7 +457,7 @@ impl App {
                 let nh = layout::notes_h(h, self.notes_ratio);
                 let enh = layout::edit_notes_h(h, self.notes_ratio);
                 let vis = self.deck.is_some() && self.page == Page::Deck && !self.covered();
-                v.push((Slot::Preview, self.main, layout::deck_preview(w, h, self.side, lw, nh), vis, self.file(self.idx), self.file(self.idx + 1), 0, none(), String::new()));
+                v.push((Slot::Preview, self.main, layout::deck_preview_at(w, h, self.side, lw, nh, self.rail_w, self.rail_right), vis, self.file(self.idx), self.file(self.idx + 1), 0, none(), String::new()));
                 let evis = self.deck.is_some() && self.page == Page::Edit && !self.covered();
                 v.push((Slot::Edit, self.main, layout::edit_view(w, h, self.side, self.ed.right == RightTab::Props, elw, erw, enh), evis, None, None, 0, none(), String::new()));
                 for s in [Slot::Cur, Slot::Next] { v.push((s, self.main, R { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, false, None, None, 0, none(), String::new())) }
@@ -1114,6 +1122,7 @@ impl App {
             return match name { "ArrowRight" => self.update(Msg::Guide(Guide::Go(1))), "ArrowLeft" => self.update(Msg::Guide(Guide::Go(-1))), "Escape" => self.update(Msg::Guide(Guide::Close)), _ => Task::none() };
         }
         if name == "Escape" && self.ai.pending_send.is_some() { return self.update(Msg::AiCancelSend) }
+        if name == "Escape" && self.settings_open { self.settings_open = false; return self.sync() }
         if name == "Escape" && self.vault.open { return self.update(Msg::Vault(crate::ui::vault::VaultMsg::Close)) }
         if name == "Escape" && self.skills.open { return self.update(Msg::Skill(crate::ui::skills::SkillMsg::Close)) }
         if name == "Escape" && self.spell.open { return self.update(Msg::Spell(crate::ui::diff_review::SpellMsg::Close)) }
@@ -1239,7 +1248,14 @@ impl App {
                 if p == Page::Deck && self.deck.is_none() { return Task::none() }
                 if self.page == Page::Edit { self.save_notes() }
                 self.page = p; self.menu = None; self.confirm_remove = None;
-                if p != Page::Deck { self.refresh_library() }
+                if p == Page::Vault {
+                    self.vault.open = false;
+                    self.vault.refresh(&self.dirs.data);
+                    self.vault.installed_kits = ai::brandkit::list_installed_kits(&self.dirs.data);
+                    self.skills.list = self.ai.svc.library().list();
+                } else if p != Page::Deck {
+                    self.refresh_library()
+                }
                 self.sync()
             }
             Msg::Menu(m) => { self.menu = if self.menu == m { None } else { m }; self.sync() }
@@ -1248,6 +1264,23 @@ impl App {
                 self.prefs.set_ui_theme(t.id());
                 self.save_prefs();
                 self.menu = None;
+                self.sync()
+            }
+            Msg::SettingsOpen(on) => {
+                self.menu = None;
+                self.settings_open = on;
+                self.sync()
+            }
+            Msg::SetRailSide(right) => {
+                self.rail_right = right;
+                self.prefs.set_rail_right(right);
+                self.save_prefs();
+                self.sync()
+            }
+            Msg::SetRailWidth(w) => {
+                self.rail_w = w.clamp(layout::RAIL_MIN, layout::RAIL_MAX);
+                self.prefs.set_rail_width(self.rail_w);
+                self.save_prefs();
                 self.sync()
             }
             Msg::ToggleSide => { self.side = !self.side; self.prefs.set_bool("noSide", !self.side); self.save_prefs(); self.sync() }
@@ -1379,8 +1412,13 @@ impl App {
                 if let Some(kind) = self.drag_split {
                     let (w, h) = (self.size.width.max(1.0), self.size.height.max(1.0));
                     match kind {
+                        DragSplit::Rail => {
+                            let raw = if self.rail_right { w - pt.x } else { pt.x };
+                            self.rail_w = raw.clamp(layout::RAIL_MIN, layout::RAIL_MAX);
+                        }
                         DragSplit::DeckLeft => {
-                            self.deck_left_ratio = ((pt.x - layout::RAIL) / w).clamp(layout::MIN_DECK_LEFT_RATIO, layout::MAX_DECK_LEFT_RATIO);
+                            let rail_off = if self.rail_right { 0.0 } else { self.rail_w };
+                            self.deck_left_ratio = ((pt.x - rail_off) / w).clamp(layout::MIN_DECK_LEFT_RATIO, layout::MAX_DECK_LEFT_RATIO);
                         }
                         DragSplit::EditLeft => {
                             self.edit_left_ratio = (pt.x / w).clamp(layout::MIN_EDIT_LEFT_RATIO, layout::MAX_EDIT_LEFT_RATIO);
@@ -1405,6 +1443,7 @@ impl App {
             Msg::MouseUp => {
                 self.spell.drag_pick = None;
                 if self.drag_split.take().is_some() {
+                    self.prefs.set_rail_width(self.rail_w);
                     self.prefs.set_notes_ratio(self.notes_ratio);
                     self.prefs.set_deck_left_ratio(self.deck_left_ratio);
                     self.prefs.set_edit_left_ratio(self.edit_left_ratio);

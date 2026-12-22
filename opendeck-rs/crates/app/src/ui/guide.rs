@@ -2,7 +2,7 @@
 
 use super::style::*;
 use crate::app::{App, Msg};
-use crate::layout::{HEADER, RAIL, R};
+use crate::layout::{HEADER, R};
 use iced::widget::{button, column, container, mouse_area, row, rich_text, span, text, Row, Space};
 use iced::{Alignment, Border, Color, Element, Length};
 
@@ -25,19 +25,21 @@ pub const STEPS: [Step; 10] = [
 /// Vị trí các chỗ trên trang chủ (khớp bố cục của start.rs).
 fn target(a: &App, at: &str) -> Option<R> {
     let (w, h) = (a.size.width, a.size.height);
-    let avail = w - RAIL;
+    let avail = w - a.rail_w;
     let cw = (avail - 48.0).min(820.0);
-    let left = RAIL + (avail - cw) / 2.0;
+    let rail_off = if a.rail_right { 0.0 } else { a.rail_w };
+    let left = rail_off + (avail - cw) / 2.0;
     let top = HEADER + 56.0 + 38.0 + 24.0 + if a.error.is_some() { 60.0 } else { 0.0 };
     let bar_y = top + 8.0 + 92.0 + 6.0;
+    let rail_x = if a.rail_right { w - a.rail_w } else { 0.0 };
     Some(match at {
         "aiText" => R { x: left + 8.0, y: top + 8.0, w: cw - 16.0, h: 92.0 },
         "aiClip" => R { x: left + 8.0, y: bar_y, w: 104.0, h: 36.0 },
         "aiModel" => R { x: left + 118.0, y: bar_y + 2.0, w: 160.0, h: 32.0 },
         "aiGo" => R { x: left + cw - 8.0 - 108.0, y: bar_y, w: 108.0, h: 36.0 },
         "drop" => R { x: left + (cw - 520.0).max(0.0) / 2.0, y: top + 152.0 + 22.0, w: cw.min(520.0), h: 40.0 },
-        "rail" => R { x: 0.0, y: HEADER, w: RAIL, h: 140.0 },
-        "help" => R { x: 8.0, y: h - 48.0, w: 40.0, h: 40.0 },
+        "rail" => R { x: rail_x, y: HEADER, w: a.rail_w, h: 200.0 },
+        "help" => R { x: rail_x + 8.0, y: h - 48.0, w: 40.0, h: 40.0 },
         _ => return None,
     })
 }

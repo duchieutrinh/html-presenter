@@ -1044,6 +1044,98 @@ impl AiService {
         .await
     }
 
+    /// Đồng sáng tạo bản nháp Brand Kit `.odkit` cùng AI (chỉ tạo bản nháp trong RAM để người dùng xem/chỉnh trước khi lưu).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_brand_kit(
+        &self,
+        router_prefs: &crate::router::RouterPrefs,
+        preferred_account_id: Option<&str>,
+        available_models: &std::collections::HashMap<String, Vec<String>>,
+        brief: String,
+        hint_name: String,
+        hint_colors: String,
+        author: String,
+        cancel: CancellationToken,
+    ) -> R<crate::brandkit_ai::BrandKitDraft> {
+        let all = self.inner.accounts.list();
+        let mut candidates = Vec::with_capacity(all.len());
+        let mut ready_rest = false;
+        let mut ordered = all.clone();
+        ordered.sort_by_key(|a| match a.provider.as_str() {
+            "gemini" => 0,
+            "openai" => 1,
+            "anthropic" => 2,
+            "claude" | "codex" => 3,
+            "ollama" => 4,
+            _ => 5,
+        });
+        for acc in ordered {
+            let is_cli = acc.provider == "claude" || acc.provider == "codex";
+            let is_skip_ollama = acc.provider == "ollama" && (router_prefs.low_spec_mode || acc.base_url.is_none());
+            let in_strong_slot = router_prefs
+                .slot_strong
+                .as_deref()
+                .and_then(|s| s.split("::").next())
+                .is_some_and(|id| id.trim() == acc.id);
+            let logged_in = if is_skip_ollama || (is_cli && ready_rest && !in_strong_slot && preferred_account_id != Some(acc.id.as_str())) {
+                false
+            } else {
+                let ok = self.inner.accounts.status(&acc).await.logged_in;
+                if ok && !is_cli && acc.provider != "ollama" {
+                    ready_rest = true;
+                }
+                ok
+            };
+            candidates.push(crate::router::CandidateAccount {
+                id: acc.id.clone(),
+                provider: acc.provider.clone(),
+                label: acc.label.clone(),
+                model: acc.model.clone(),
+                has_custom_base: acc.base_url.is_some(),
+                logged_in,
+                available_models: available_models.get(&acc.id).cloned().unwrap_or_default(),
+            });
+        }
+        let (mut chosen, used_label, model_short) = if let Some(dec) = crate::router::resolve_route(crate::router::TaskTier::Design, &candidates, router_prefs, preferred_account_id) {
+            let mut acc = all.iter().find(|x| x.id == dec.account_id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
+            if let Some(m) = dec.model_override.filter(|s| !s.trim().is_empty()) {
+                acc.model = Some(m);
+            }
+            let lbl = match acc.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) => format!("{} ({m})", acc.label.trim()),
+                None => acc.label.trim().to_string(),
+            };
+            (acc, lbl, dec.model_short)
+        } else {
+            let (acc, lbl) = self.pick_ai_account(preferred_account_id).await?;
+            let short = crate::router::short_model_name(&acc.provider, acc.model.as_deref());
+            (acc, lbl, short)
+        };
+        if chosen.provider == "claude" && chosen.model.is_none() {
+            chosen.model = Some("sonnet".into());
+        }
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        crate::brandkit_ai::run_brandkit_ai(
+            &chosen,
+            &used_label,
+            &model_short,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &brief,
+            &hint_name,
+            &hint_colors,
+            &author,
+            cancel,
+        )
+        .await
+    }
+
     /// Rà soát chính tả Tầng 1 bằng AI (hỗ trợ cả `ReviewDepth::Spell` nhanh và `ReviewDepth::DeepLogic` sâu).
     /// Tự bỏ qua CLI/Ollama chưa đăng nhập và ưu tiên REST API nhanh nếu người dùng chưa chọn tài khoản.
     /// Trả `(issues, tên_model_đã_chạy)`.

@@ -146,6 +146,19 @@ impl Prefs {
     /// Giao diện màu (5 theme Sáng/Tối: paper, ocean, emerald, midnight, sunset).
     pub fn ui_theme(&self) -> String { self.raw.get("uiTheme").and_then(Value::as_str).unwrap_or("paper").to_string() }
     pub fn set_ui_theme(&mut self, id: &str) { self.raw.insert("uiTheme".into(), json!(id)); }
+    /// Kích thước & vị trí thanh điều hướng (Rail): kéo co dãn 56–220px, đặt bên trái hoặc bên phải.
+    pub fn rail_width(&self) -> f32 {
+        self.raw.get("railWidth").and_then(Value::as_f64).map(|v| v as f32).unwrap_or(crate::layout::RAIL).clamp(crate::layout::RAIL_MIN, crate::layout::RAIL_MAX)
+    }
+    pub fn set_rail_width(&mut self, w: f32) {
+        self.raw.insert("railWidth".into(), json!(w.clamp(crate::layout::RAIL_MIN, crate::layout::RAIL_MAX)));
+    }
+    pub fn rail_right(&self) -> bool {
+        self.raw.get("railSide").and_then(Value::as_str) == Some("right")
+    }
+    pub fn set_rail_right(&mut self, right: bool) {
+        self.raw.insert("railSide".into(), json!(if right { "right" } else { "left" }));
+    }
     /// Hybrid Smart Routing (GĐ 2a): 2 slot thủ công + tự định tuyến + chế độ máy yếu + ngưỡng xác nhận token.
     pub fn ai_slot_strong(&self) -> Option<String> { self.raw.get("aiSlotStrong").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
     pub fn set_ai_slot_strong(&mut self, v: Option<&str>) {
