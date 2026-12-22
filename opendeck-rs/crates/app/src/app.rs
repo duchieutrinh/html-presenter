@@ -173,6 +173,7 @@ pub struct App {
     pub hover_deck: Option<PathBuf>,
     pub hover_strip: Option<usize>,
     pub engage: Engage,
+    pub copilot: crate::ui::engage::CopilotState,
     export_cancel: Option<capture::Cancel>,
     thumb_gen: u64,
     thumb_cancel: Option<capture::Cancel>,
@@ -320,6 +321,11 @@ pub enum Msg {
     /// lệnh hỏi đáp / bình chọn của diễn giả (tên, đối số) như điện thoại gửi
     AudCmd(String, serde_json::Value),
     QaExport,
+    CopilotRun,
+    CopilotCancel,
+    CopilotDone(Result<ai::copilot::CopilotResult, String>),
+    CopilotJump(usize),
+    CopilotClear,
     PollQ(String),
     PollOpt(usize, String),
     PollCreate,
@@ -383,7 +389,7 @@ impl App {
             main, size, dirs, prefs, page: Page::Start, menu: None, side, library: vec![], videos: vec![], confirm_remove: None, spec_open: false,
             deck: None, deck_path: None, current: Arc::new(RwLock::new(None)), idx: 0, thumbs: vec![], showing: None, ppop: None,
             timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
-            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), vault: crate::ui::vault::VaultState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
+            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), vault: crate::ui::vault::VaultState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), copilot: Default::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
         };
         app.remote.relay_url = app.prefs.relay_url();
         app.remote.relay_token = app.prefs.relay_token();
@@ -1002,6 +1008,11 @@ impl App {
         let Some(s) = self.showing.take() else { return Task::none() };
         self.idx = s.show.index;
         self.ppop = None;
+        if let Some(c) = self.copilot.cancel.take() {
+            c.cancel();
+        }
+        self.copilot.running = false;
+        self.copilot.status = None;
         web::drop_slot(Slot::Audience);
         self.views.remove(&Slot::Audience);
         // đóng ở vòng sau, khi GTK đã gỡ xong webview con; rồi vào ngay trình sửa tại slide đang chiếu (endShow)
@@ -1753,6 +1764,102 @@ impl App {
                         std::fs::write(h.path(), md).map(|_| ()).map_err(|e| e.to_string())
                     } else { Ok(()) }
                 }, |r| match r { Ok(()) => Msg::Ignore, Err(e) => Msg::Toast(format!("Không lưu được: {e}")) })
+            }
+            Msg::CopilotRun => {
+                if self.copilot.running {
+                    return Task::none();
+                }
+                let all_qa = self.remote.qa();
+                if all_qa.is_empty() {
+                    self.copilot.error = Some("Chưa có câu hỏi nào từ khán giả để gợi ý.".into());
+                    self.copilot.status = None;
+                    return Task::none();
+                }
+                let unanswered: Vec<_> = all_qa.iter().filter(|q| !q.answered).cloned().collect();
+                let (picked, unanswered_only) = if !unanswered.is_empty() {
+                    (unanswered, true)
+                } else {
+                    (all_qa, false)
+                };
+                let qa_in: Vec<ai::copilot::QaInput> = picked
+                    .into_iter()
+                    .map(|q| ai::copilot::QaInput { id: q.id, author: q.author, text: q.text })
+                    .collect();
+                let notes: Vec<ai::copilot::SlideNote> = self
+                    .deck
+                    .as_ref()
+                    .map(|d| {
+                        d.slides
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| ai::copilot::SlideNote {
+                                slide: i + 1,
+                                title: s.title.clone(),
+                                notes: s.notes.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rp = ai::router::RouterPrefs {
+                    slot_strong: self.prefs.ai_slot_strong(),
+                    slot_fast: self.prefs.ai_slot_fast(),
+                    auto_route: self.prefs.ai_auto_route(),
+                    low_spec_mode: self.prefs.low_spec_mode(),
+                    confirm_threshold: self.prefs.ai_confirm_threshold(),
+                };
+                let avail: HashMap<String, Vec<String>> = self
+                    .ai
+                    .conn
+                    .models
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.iter().map(|(mid, _)| mid.clone()).collect()))
+                    .collect();
+                let pref_acc = (!self.ai.account.is_empty()).then(|| self.ai.account.clone());
+                let cancel = ai::CancellationToken::new();
+                self.copilot.running = true;
+                self.copilot.error = None;
+                self.copilot.status = Some(format!("Đang gom {} câu hỏi & đối chiếu ghi chú bằng AI nhanh…", qa_in.len()));
+                self.copilot.cancel = Some(cancel.clone());
+                let svc = self.ai.svc.clone();
+                Task::perform(
+                    async move { svc.suggest_qa(&rp, pref_acc.as_deref(), &avail, qa_in, notes, unanswered_only, cancel).await },
+                    Msg::CopilotDone,
+                )
+            }
+            Msg::CopilotCancel => {
+                if let Some(c) = self.copilot.cancel.take() {
+                    c.cancel();
+                }
+                self.copilot.running = false;
+                self.copilot.status = Some("Đã dừng gợi ý Q&A.".into());
+                Task::none()
+            }
+            Msg::CopilotDone(res) => {
+                self.copilot.running = false;
+                self.copilot.cancel = None;
+                match res {
+                    Ok(cr) => {
+                        self.copilot.status = None;
+                        self.copilot.error = None;
+                        self.copilot.result = Some(cr);
+                    }
+                    Err(e) => {
+                        self.copilot.status = None;
+                        self.copilot.error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Msg::CopilotJump(slide_num) => {
+                self.ppop = None;
+                let idx = slide_num.saturating_sub(1);
+                self.show_cmd(Cmd::Goto(idx))
+            }
+            Msg::CopilotClear => {
+                self.copilot.result = None;
+                self.copilot.error = None;
+                self.copilot.status = None;
+                Task::none()
             }
             Msg::PollQ(s) => { self.remote.poll_q = s; Task::none() }
             Msg::PollOpt(i, s) => { if i < 4 { self.remote.poll_opts[i] = s } Task::none() }
