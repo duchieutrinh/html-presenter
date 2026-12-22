@@ -1,4 +1,4 @@
-//! Khung cửa sổ chính: thanh trên 36px + rail 56px, menu thả xuống, nút chọn 5 theme (header.css, home.html).
+//! Khung cửa sổ chính: thanh trên 36px + rail co dãn, menu thả xuống, hộp thoại Cài đặt (gồm 5 theme, vị trí & độ rộng rail).
 
 use super::icons as ic;
 use super::style::*;
@@ -57,15 +57,6 @@ fn theme_dot<'a>(bg: iced::Color, acc: iced::Color, size: f32) -> Element<'a, Ms
     ].into()
 }
 
-/// Nút chọn 5 theme Sáng/Tối trên thanh header.
-fn theme_btn(a: &App) -> Element<'_, Msg> {
-    let p = pal();
-    let on = a.menu == Some(Menu::Theme);
-    let dot = container(theme_dot(p.sw_bg, p.sw_acc, 14.0)).clip(true).style(panel(p.sw_bg, 7.0, Some(p.line2)));
-    let r = row![dot, text(p.name).size(12.5).font(MEDIUM).color(p.ink)].spacing(6).align_y(Alignment::Center);
-    button(r).padding([4, 10]).style(if on { rail_on } else { outline }).on_press(Msg::Menu(Some(Menu::Theme))).into()
-}
-
 /// Thanh trên ở màn sửa slide (editor.html .top).
 fn edit_header(a: &App) -> Element<'_, Msg> {
     let p = pal();
@@ -84,7 +75,6 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
     let redo = icon_btn_pos(ic::BREDO, "Làm lại (Ctrl/⌘⇧Z)", a.ed.redo.then(|| Msg::EditCmd("redo", serde_json::Value::Null)), tooltip::Position::Left);
     let right = row![
         undo, redo, Space::new().width(6),
-        theme_btn(a), Space::new().width(6),
         button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center)).padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)),
     ].spacing(4).align_y(Alignment::Center);
     column![
@@ -114,7 +104,7 @@ pub fn header(a: &App) -> Element<'_, Msg> {
         left = left.push(menu_btn("Xuất", Msg::Menu(Some(Menu::Export)), a.menu == Some(Menu::Export)));
         left = left.push(button(icon(ic::BADD, 18.0, p.ico)).padding([5, 7]).style(if a.menu == Some(Menu::Add) { rail_on } else { flat }).on_press(Msg::Menu(Some(Menu::Add))));
     }
-    let mut right = row![theme_btn(a)].spacing(8).align_y(Alignment::Center);
+    let mut right = row![].spacing(8).align_y(Alignment::Center);
     if in_deck {
         right = right.push(button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center))
             .padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)));
@@ -179,12 +169,13 @@ pub fn rail(a: &App) -> Element<'_, Msg> {
     }
 }
 
-/// Hộp thoại Cài đặt gọn: chọn vị trí đặt thanh rail (Trái / Phải) và độ rộng nhanh.
+/// Hộp thoại Cài đặt: chọn giao diện màu (5 theme Sáng/Tối), vị trí đặt thanh rail (Trái / Phải) và độ rộng nhanh.
 pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
     if !a.settings_open {
         return None;
     }
     let p = pal();
+    let cur_theme = current_theme();
     let pick_btn = |label: &'static str, on: bool, m: Msg| -> Element<Msg> {
         button(container(text(label).size(13).font(if on { SEMI } else { MEDIUM }).color(if on { p.acc } else { p.muted })).center_x(Length::Fill))
             .width(Length::Fill)
@@ -201,6 +192,31 @@ pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
             .on_press(m)
             .into()
     };
+    let mut theme_list = column![].spacing(4);
+    for t in ThemeId::ALL {
+        let tp = palette(t);
+        let on = t == cur_theme;
+        let sw = container(theme_dot(tp.sw_bg, tp.sw_acc, 22.0)).clip(true).style(panel(tp.sw_bg, 6.0, Some(p.line2)));
+        let r = row![
+            sw,
+            column![
+                text(tp.name).size(13).font(SEMI).color(p.ink),
+                text(tp.desc).size(11.5).color(p.muted),
+            ].width(Length::Fill),
+            container(if on { Element::from(icon(ic::CHECK, 15.0, p.acc)) } else { Space::new().into() }).width(18),
+        ].spacing(10).align_y(Alignment::Center);
+        let st = move |_: &iced::Theme, s: button::Status| {
+            let pp = pal();
+            let hov = matches!(s, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(if on { pp.acc_soft } else if hov { pp.hov } else { pp.surface2 }.into()),
+                text_color: pp.ink,
+                border: Border { color: if on { pp.acc } else { pp.line }, width: 1.0, radius: 9.0.into() },
+                ..Default::default()
+            }
+        };
+        theme_list = theme_list.push(button(r).width(Length::Fill).padding([7, 10]).style(st).on_press(Msg::SetTheme(t)));
+    }
     let modal = container(
         column![
             row![
@@ -211,6 +227,10 @@ pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
                 button(text("×").size(18).color(p.muted)).padding([2, 10]).style(flat).on_press(Msg::SettingsOpen(false)),
             ].align_y(Alignment::Center),
             container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
+            column![
+                text("CHỦ ĐỀ GIAO DIỆN (THEMES)").size(11.5).font(BOLD).color(p.muted),
+                theme_list,
+            ].spacing(6),
             column![
                 text("VỊ TRÍ THANH ĐIỀU HƯỚNG (RAIL)").size(11.5).font(BOLD).color(p.muted),
                 row![
@@ -233,7 +253,7 @@ pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
             ].spacing(8),
         ]
         .spacing(14)
-        .width(440),
+        .width(460),
     )
     .padding(20)
     .style(pop(p.surface, p.line));
@@ -260,38 +280,6 @@ fn item<'a>(icon_src: Option<&'static str>, title: &'a str, sub: Option<&'a str>
 
 fn sep<'a>() -> Element<'a, Msg> {
     container(Space::new()).height(1).width(Length::Fill).style(fill(pal().hair)).padding([0, 4]).into()
-}
-
-/// Menu chọn 5 theme Sáng/Tối.
-fn theme_menu(a: &App) -> Option<Element<'_, Msg>> {
-    let p = pal();
-    let cur = current_theme();
-    let mut c = column![container(text("Giao diện (Themes)").size(11.5).font(BOLD).color(p.muted2)).padding([6, 10])].spacing(2);
-    for t in ThemeId::ALL {
-        let tp = palette(t);
-        let on = t == cur;
-        let sw = container(theme_dot(tp.sw_bg, tp.sw_acc, 22.0)).clip(true).style(panel(tp.sw_bg, 6.0, Some(p.line2)));
-        let r = row![
-            sw,
-            column![text(tp.name).size(13.5).font(SEMI).color(p.ink), text(tp.desc).size(11.5).color(p.muted)].width(Length::Fill),
-            container(if on { Element::from(icon(ic::CHECK, 15.0, p.acc)) } else { Space::new().into() }).width(18),
-        ].spacing(10).align_y(Alignment::Center);
-        let st = move |_: &iced::Theme, s: button::Status| {
-            let pp = pal();
-            let hov = matches!(s, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: if on { Some(pp.acc_soft.into()) } else if hov { Some(pp.hov.into()) } else { None },
-                text_color: pp.ink,
-                border: Border { radius: 8.0.into(), ..Default::default() },
-                ..Default::default()
-            }
-        };
-        c = c.push(button(r).width(Length::Fill).padding([8, 10]).style(st).on_press(Msg::SetTheme(t)));
-    }
-    let right_pad = if a.page == Page::Deck || a.page == Page::Edit { 260.0 } else { 150.0 };
-    let boxed = container(c.width(264)).padding(6).style(pop(p.surface, p.line));
-    let layer = column![Space::new().height(HEADER + 2.0), row![Space::new().width(Length::Fill), boxed, Space::new().width(right_pad)]];
-    Some(stack![mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill)).on_press(Msg::Menu(None)), layer].into())
 }
 
 /// Hộp menu thả xuống đang mở (vẽ đè, bấm ra ngoài để đóng).
@@ -325,7 +313,6 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             (440.0, c)
         }
         Menu::Ai => return ai_menu(a),
-        Menu::Theme => return theme_menu(a),
         Menu::EFile => (190.0, column![
             item(Some(ic::BZIP), "Lưu gói .zip", Some("Mở lại để sửa tiếp"), Msg::SaveZip),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),

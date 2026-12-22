@@ -30,7 +30,7 @@ pub enum DragSplit { Rail, DeckLeft, EditLeft, EditRight, Notes }
 
 /// Menu thả xuống trên thanh trên.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Menu { File, Export, Add, Ai, Theme, EFile, EEdit, EView }
+pub enum Menu { File, Export, Add, Ai, EFile, EEdit, EView }
 
 /// Popup trên thanh của màn người trình bày.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
