@@ -229,8 +229,11 @@ pub struct AgentRun<'a> {
 
 /// Chạy một lượt. → None nếu xong (hoặc bị dừng), Some(lỗi) nếu hỏng.
 pub async fn run_agent(r: AgentRun<'_>, on_event: &mut (dyn FnMut(AgentEvent) + Send)) -> Option<String> {
-    if r.account.provider == "gemini" {
-        return run_gemini(r.account, r.message, r.system, r.tools, r.call_tool.as_ref(), r.gemini_base.as_deref(), &r.cancel, on_event).await;
+    match r.account.provider.as_str() {
+        "gemini" => return run_gemini(r.account, r.message, r.system, r.tools, r.call_tool.as_ref(), r.gemini_base.as_deref(), &r.cancel, on_event).await,
+        "openai" | "ollama" => return crate::api::run_openai(r.account, r.message, r.system, r.tools, r.call_tool.as_ref(), &r.cancel, on_event).await,
+        "anthropic" => return crate::api::run_anthropic(r.account, r.message, r.system, r.tools, r.call_tool.as_ref(), &r.cancel, on_event).await,
+        _ => {}
     }
     let p = r.account.provider();
     let Some(bin) = r.bin.clone() else { return Some(format!("Máy này chưa cài {} CLI. Mở ⚙ để xem cách cài.", p.label)) };

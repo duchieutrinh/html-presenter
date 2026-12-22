@@ -43,35 +43,42 @@ fn target(a: &App, at: &str) -> Option<R> {
 }
 
 fn rich(d: &str) -> Element<'_, Msg> {
+    let p = pal();
     let mut spans: Vec<iced::widget::text::Span<'_, ()>> = vec![];
     for (i, part) in d.split("**").enumerate() {
         let bold = i % 2 == 1;
-        spans.push(span(part).font(if bold { SEMI } else { UI }).color(if bold { INK } else { MUTED }));
+        spans.push(span(part).font(if bold { SEMI } else { UI }).color(if bold { p.ink } else { p.muted }));
     }
     rich_text(spans).size(14.5).line_height(1.5).into()
 }
 
 fn gb<'a>(t: &'a str, pri: bool, m: Msg) -> Element<'a, Msg> {
     button(text(t).size(14).font(SEMI)).padding([9, 16]).on_press(m).style(move |_, s| {
+        let p = pal();
         let hov = matches!(s, button::Status::Hovered);
-        let (bg, fg, line) = if pri { (if hov { rgb(0x34373c) } else { INK }, Color::WHITE, INK) } else { (if hov { rgb(0xf5f6f7) } else { Color::WHITE }, INK, LINE2) };
+        let (bg, fg, line) = if pri {
+            (if hov { p.acc2 } else { p.acc }, Color::WHITE, p.acc)
+        } else {
+            (if hov { p.hov } else { p.surface }, p.ink, p.line2)
+        };
         button::Style { background: Some(bg.into()), text_color: fg, border: Border { color: line, width: 1.0, radius: 10.0.into() }, ..Default::default() }
     }).into()
 }
 
 pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     use crate::app::Guide as G;
+    let p = pal();
     let i = a.guide?;
     let s = &STEPS[i];
     let last = i == STEPS.len() - 1;
     let r = s.at.and_then(|at| target(a, at));
     let mid = r.is_none();
     let dots = Row::with_children((0..STEPS.len()).map(|k| {
-        container(Space::new()).width(if k == i { 18 } else { 6 }).height(6).style(panel(if k == i { INK } else { LINE2 }, 3.0, None)).into()
+        container(Space::new()).width(if k == i { 18 } else { 6 }).height(6).style(panel(if k == i { p.acc } else { p.line2 }, 3.0, None)).into()
     })).spacing(5);
     let mut foot = row![].spacing(8).align_y(Alignment::Center);
     foot = foot.push(if last { Element::from(Space::new().width(Length::Fill)) } else {
-        button(text("Bỏ qua").size(14).color(MUTED)).padding(0).width(Length::Fill).style(|_, _| button::Style::default()).on_press(Msg::Guide(G::Close)).into()
+        button(text("Bỏ qua").size(14).color(p.muted)).padding(0).width(Length::Fill).style(|_, _| button::Style::default()).on_press(Msg::Guide(G::Close)).into()
     });
     if i > 0 { foot = foot.push(gb("Quay lại", false, Msg::Guide(G::Go(-1)))) }
     let next = if last { if a.guide_first { "Kết nối AI" } else { "Xong" } } else if i > 0 { "Tiếp" } else { "Bắt đầu" };
@@ -79,16 +86,16 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     let cw: f32 = if mid { 460.0 } else { 400.0 };
     let cw = cw.min(a.size.width - 24.0);
     let card = container(column![
-        text(format!("Bước {}/{}", i + 1, STEPS.len())).size(12.5).font(SEMI).color(MUTED2),
+        text(format!("Bước {}/{}", i + 1, STEPS.len())).size(12.5).font(SEMI).color(p.muted2),
         Space::new().height(3),
-        text(s.t).size(if mid { 22 } else { 19 }).font(BOLD).color(INK),
+        text(s.t).size(if mid { 22 } else { 19 }).font(BOLD).color(p.ink),
         Space::new().height(6),
         rich(s.d),
         Space::new().height(14),
         dots,
         Space::new().height(14),
         foot,
-    ]).width(cw).padding(if mid { [26, 28] } else { [20, 22] }).style(pop(Color::WHITE, Color::TRANSPARENT));
+    ]).width(cw).padding(if mid { [26, 28] } else { [20, 22] }).style(pop(p.surface, p.line));
     // ước lượng chiều cao thẻ để đặt cạnh ô sáng
     let lines = (s.d.chars().count() as f32 * 7.4 / (cw - 44.0)).ceil();
     let ch = 20.0 + 18.0 + 28.0 + 6.0 + lines * 22.0 + 34.0 + 38.0 + 16.0;

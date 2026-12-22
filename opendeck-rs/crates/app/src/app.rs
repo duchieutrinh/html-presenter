@@ -26,7 +26,7 @@ pub enum Page { Start, Slides, Videos, Deck, Edit }
 
 /// Menu thả xuống trên thanh trên.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Menu { File, Export, Add, Ai, EFile, EEdit, EView }
+pub enum Menu { File, Export, Add, Ai, Theme, EFile, EEdit, EView }
 
 /// Popup trên thanh của màn người trình bày.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +190,7 @@ pub enum Msg {
     // trang chủ, thư viện
     Page(Page),
     Menu(Option<Menu>),
+    SetTheme(crate::ui::style::ThemeId),
     ToggleSide,
     PickFolder,
     PickFile,
@@ -332,6 +333,7 @@ impl App {
         let (ai_data, ai_decks) = (dirs.data.clone(), dirs.decks.clone());
         let (gm_data, gm_decks) = (dirs.data.clone(), dirs.decks.clone());
         let prefs = Prefs::load(&dirs.data.join("prefs.json"));
+        crate::ui::style::set_theme(crate::ui::style::ThemeId::from_id(&prefs.ui_theme()));
         let gm_sel = prefs.home_gen_gamma();
         let (tx, rx) = mpsc::channel();
         let (jobs_tx, jobs_rx) = mpsc::channel();
@@ -1082,6 +1084,13 @@ impl App {
                 self.sync()
             }
             Msg::Menu(m) => { self.menu = if self.menu == m { None } else { m }; self.sync() }
+            Msg::SetTheme(t) => {
+                crate::ui::style::set_theme(t);
+                self.prefs.set_ui_theme(t.id());
+                self.save_prefs();
+                self.menu = None;
+                self.sync()
+            }
             Msg::ToggleSide => { self.side = !self.side; self.prefs.set_bool("noSide", !self.side); self.save_prefs(); self.sync() }
             Msg::PickFolder => { self.menu = None; Task::batch([self.sync(), Task::perform(async { rfd::AsyncFileDialog::new().set_title("Mở thư mục bộ slide").pick_folder().await.map(|h| h.path().to_path_buf()) }, Msg::Picked)]) }
             Msg::PickFile => { self.menu = None; Task::batch([self.sync(), Task::perform(async {

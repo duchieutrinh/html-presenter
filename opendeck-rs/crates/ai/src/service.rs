@@ -165,6 +165,18 @@ async fn models(a: &Account, base: Option<&str>) -> Vec<ModelInfo> {
             Some(k) => list_models(k, base).await,
             None => vec![],
         },
+        "openai" => {
+            let b = a.base_url.as_deref().unwrap_or(crate::api::DEFAULT_OPENAI_BASE);
+            crate::api::list_openai_models(b, a.api_key.as_deref()).await
+        }
+        "ollama" => {
+            let b = a.base_url.as_deref().unwrap_or(crate::api::DEFAULT_OLLAMA_BASE);
+            crate::api::list_openai_models(b, a.api_key.as_deref()).await
+        }
+        "anthropic" => match &a.api_key {
+            Some(k) => crate::api::list_anthropic_models(a.base_url.as_deref().unwrap_or(crate::api::DEFAULT_ANTHROPIC_BASE), k).await,
+            None => vec![],
+        },
         _ => vec![],
     }
 }
@@ -657,9 +669,19 @@ impl AiService {
 
     pub async fn update_account(&self, id: &str, p: &Map<String, Value>) -> R<()> {
         let a = &self.inner.accounts;
+        let cur = a.need(id)?;
         let k = p.get("apiKey").map(|v| crate::util::js_or_empty(Some(v)).trim().to_string()).unwrap_or_default();
-        if !k.is_empty() && a.need(id)?.provider == "gemini" {
-            check_key(&k, self.inner.cfg.gemini_base.as_deref()).await?;
+        let b_in = p.get("baseUrl").map(|v| crate::util::js_or_empty(Some(v)).trim().to_string()).unwrap_or_default();
+        let eff_base = if !b_in.is_empty() { Some(b_in.as_str()) } else { cur.base_url.as_deref() };
+        match cur.provider.as_str() {
+            "gemini" if !k.is_empty() => check_key(&k, self.inner.cfg.gemini_base.as_deref()).await?,
+            "openai" if !k.is_empty() && !eff_base.is_some_and(crate::api::is_local_url) => {
+                crate::api::check_openai(eff_base.unwrap_or(crate::api::DEFAULT_OPENAI_BASE), Some(&k), &cur.label).await?;
+            }
+            "anthropic" if !k.is_empty() => {
+                crate::api::check_anthropic(eff_base.unwrap_or(crate::api::DEFAULT_ANTHROPIC_BASE), &k).await?;
+            }
+            _ => {}
         }
         a.update(id, p)
     }
