@@ -5,6 +5,7 @@
 //! - `RELAY_DATA` thư mục lưu phòng (mặc định `./relay-data`)
 //! - `RELAY_ADMIN_TOKEN` token quản trị; không đặt thì tự tạo và lưu ở `<RELAY_DATA>/admin-token`
 //! - `RELAY_PUBLIC` gốc công khai, vd `https://relay.example.com` (đặt sau proxy HTTPS)
+//! - `RELAY_REQUIRE_SKILL_APPROVAL` (`true`/`1` để mọi kỹ năng gửi lên vào `pending_review` chờ duyệt)
 
 use std::path::PathBuf;
 
@@ -30,8 +31,11 @@ async fn main() -> std::io::Result<()> {
         }
     };
     let public = std::env::var("RELAY_PUBLIC").ok().filter(|s| !s.trim().is_empty());
-    let relay = relay::Relay::new(relay::Config { data_dir, admin_token, public });
+    let require_skill_approval = std::env::var("RELAY_REQUIRE_SKILL_APPROVAL")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let relay = relay::Relay::new(relay::Config { data_dir, admin_token, public, require_skill_approval });
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    eprintln!("opendeck-relay đang chạy ở http://{addr} (quản trị: /admin)");
+    eprintln!("opendeck-relay đang chạy ở http://{addr} (quản trị: /admin, duyệt skill: {require_skill_approval})");
     relay::serve(relay, listener).await
 }
