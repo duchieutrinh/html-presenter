@@ -11,6 +11,9 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_SKILL_ZIP_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_SKILL_UNZIP_BYTES: u64 = 30 * 1024 * 1024;
 pub const MAX_SKILL_FILES: usize = 500;
+pub const MAX_KIT_ZIP_BYTES: usize = 30 * 1024 * 1024;
+pub const MAX_KIT_UNZIP_BYTES: u64 = 60 * 1024 * 1024;
+pub const MAX_KIT_FILES: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +31,29 @@ pub struct SanitizedSkill {
     pub risks: Vec<RiskFlag>,
     pub clean_zip: Vec<u8>,
     pub sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SanitizedKit {
+    pub name: String,
+    pub description: String,
+    pub author: String,
+    pub version: String,
+    pub colors: Vec<String>,
+    pub fonts: Vec<String>,
+    pub skill_count: usize,
+    pub vault_count: usize,
+    pub style_files: Vec<String>,
+    pub risks: Vec<RiskFlag>,
+    pub clean_zip: Vec<u8>,
+    pub sha256: String,
+}
+
+pub fn is_safe_vault_ext(path: &str) -> bool {
+    let lo = path.to_ascii_lowercase();
+    [".json", ".svg", ".html", ".htm", ".png", ".jpg", ".jpeg", ".webp"]
+        .iter()
+        .any(|ext| lo.ends_with(ext))
 }
 
 pub fn is_safe_text_ext(path: &str) -> bool {
@@ -257,6 +283,137 @@ pub fn sanitize_and_repack_skill_zip(bytes: &[u8]) -> Result<SanitizedSkill, Str
         description: meta.get("description").cloned().unwrap_or_default().chars().take(500).collect(),
         group: meta.get("group").cloned().unwrap_or_default().chars().take(50).collect(),
         version: meta.get("version").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "1.0.0".into()),
+        risks,
+        clean_zip: out_zip,
+        sha256,
+    })
+}
+
+/// Lọc và đóng gói lại gói Brand Kit `.odkit` sạch (`manifest.json`, `style/`, `skills/`, `vault/`), kèm SHA-256.
+pub fn sanitize_and_repack_odkit_zip(bytes: &[u8]) -> Result<SanitizedKit, String> {
+    if bytes.is_empty() {
+        return Err("Gói .odkit trống.".into());
+    }
+    if bytes.len() > MAX_KIT_ZIP_BYTES {
+        return Err("Gói .odkit vượt giới hạn 30 MB.".into());
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Không mở được file .odkit: {e}"))?;
+    if archive.len() > MAX_KIT_FILES {
+        return Err("Gói .odkit chứa quá nhiều file (tối đa 500).".into());
+    }
+
+    let mut manifest_raw: Option<Vec<u8>> = None;
+    let mut kept: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut style_files = Vec::new();
+    let mut skill_slugs = std::collections::BTreeSet::new();
+    let mut risks = Vec::new();
+    let mut vault_count = 0usize;
+    let mut total_size = 0u64;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("Lỗi đọc .odkit: {e}"))?;
+        if entry.is_dir() || entry.is_symlink() {
+            continue;
+        }
+        let Some(rel) = safe_rel_path(entry.name()) else { continue };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        total_size = total_size.saturating_add(entry.size());
+        if total_size > MAX_KIT_UNZIP_BYTES {
+            return Err("Gói .odkit giải nén vượt quá 60 MB.".into());
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).map_err(|e| format!("Lỗi đọc file trong .odkit: {e}"))?;
+
+        if rel_str == "manifest.json" {
+            manifest_raw = Some(data);
+        } else if let Some(sub) = rel_str.strip_prefix("style/") {
+            if is_safe_text_ext(sub) {
+                style_files.push(sub.to_string());
+                kept.push((rel_str, data));
+            }
+        } else if let Some(sub) = rel_str.strip_prefix("skills/") {
+            if is_safe_text_ext(sub) {
+                if let Some((slug, rest)) = sub.split_once('/') {
+                    if rest.eq_ignore_ascii_case("SKILL.md") {
+                        skill_slugs.insert(slug.to_string());
+                        if let Ok(txt) = std::str::from_utf8(&data) {
+                            let (_, body) = parse_skill_md(txt);
+                            for rf in scan_skill_risks(&body) {
+                                if !risks.iter().any(|x: &RiskFlag| x.code == rf.code) {
+                                    risks.push(rf);
+                                }
+                            }
+                        }
+                    }
+                }
+                kept.push((rel_str, data));
+            }
+        } else if let Some(sub) = rel_str.strip_prefix("vault/") {
+            if is_safe_vault_ext(sub) {
+                if sub == "index.json" {
+                    vault_count = serde_json::from_slice::<serde_json::Value>(&data)
+                        .ok()
+                        .and_then(|v| v.get("items").and_then(|a| a.as_array()).map(Vec::len))
+                        .unwrap_or(0);
+                }
+                kept.push((rel_str, data));
+            }
+        }
+    }
+
+    let Some(mraw) = manifest_raw else {
+        return Err("Gói .odkit thiếu manifest.json.".into());
+    };
+    let mut manifest: serde_json::Value = serde_json::from_slice(&mraw).map_err(|e| format!("manifest.json không hợp lệ: {e}"))?;
+    let fmt = manifest.get("format").and_then(serde_json::Value::as_str).unwrap_or("");
+    if !fmt.starts_with("odkit/") {
+        return Err(format!("Định dạng .odkit không hỗ trợ: `{fmt}`."));
+    }
+    let name = manifest.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or("manifest.json thiếu tên Brand Kit.")?.chars().take(100).collect::<String>();
+    let description = manifest.get("description").and_then(serde_json::Value::as_str).unwrap_or("").trim().chars().take(500).collect::<String>();
+    let author = manifest.get("author").and_then(serde_json::Value::as_str).unwrap_or("").trim().chars().take(80).collect::<String>();
+    let version = manifest.get("version").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("1.0.0").chars().take(40).collect::<String>();
+    let colors: Vec<String> = manifest
+        .get("colors")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| a.iter().filter_map(serde_json::Value::as_str).map(|s| s.trim().to_string()).take(12).collect())
+        .unwrap_or_default();
+    let fonts: Vec<String> = manifest
+        .get("fonts")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| a.iter().filter_map(serde_json::Value::as_str).map(|s| s.trim().to_string()).take(8).collect())
+        .unwrap_or_default();
+
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.insert("skillCount".into(), serde_json::json!(skill_slugs.len()));
+        obj.insert("vaultCount".into(), serde_json::json!(vault_count));
+        obj.insert("styleFiles".into(), serde_json::json!(style_files));
+    }
+    let clean_manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+
+    let mut out_zip = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(Cursor::new(&mut out_zip));
+        let opt = zip::write::SimpleFileOptions::default();
+        zw.start_file("manifest.json", opt).map_err(|e| e.to_string())?;
+        zw.write_all(&clean_manifest).map_err(|e| e.to_string())?;
+        for (rel, data) in &kept {
+            zw.start_file(rel, opt).map_err(|e| e.to_string())?;
+            zw.write_all(data).map_err(|e| e.to_string())?;
+        }
+        zw.finish().map_err(|e| e.to_string())?;
+    }
+    let sha256 = sha256_hex(&out_zip);
+    Ok(SanitizedKit {
+        name,
+        description,
+        author,
+        version,
+        colors,
+        fonts,
+        skill_count: skill_slugs.len(),
+        vault_count,
+        style_files,
         risks,
         clean_zip: out_zip,
         sha256,
