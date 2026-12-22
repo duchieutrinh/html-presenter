@@ -85,7 +85,13 @@ fn setup() -> X {
     let ops = Arc::new(FileDeck::new());
     ops.open_dir(&dir).unwrap();
     let env = Arc::new(TestEnv { turn: Mutex::new(Arc::new(Mutex::new(Turn::new(&dir)))), changed: Mutex::new(vec![]) });
-    let tools = Tools { ops: ops.clone(), shots: Arc::new(NoScreens), attach: Attachments::new(tmp.path()), env: env.clone() };
+    let tools = Tools {
+        ops: ops.clone(),
+        shots: Arc::new(NoScreens),
+        attach: Attachments::new(tmp.path()),
+        library: Arc::new(ai::library::Library::new(tmp.path(), Some(tmp.path().join("home")))),
+        env: env.clone(),
+    };
     X { _tmp: tmp, dir, env, ops, tools }
 }
 
@@ -203,7 +209,7 @@ fn cong_cu_giong_het_ban_js() {
     let names: Vec<&str> = TOOLS.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
         names,
-        ["get_deck", "get_standard", "read_slide", "write_slide", "edit_slide", "add_slides", "delete_slides", "move_slide", "set_slides_info", "set_deck_info", "set_theme", "create_deck", "view_slides", "check_deck", "read_attachment", "view_attachment", "update_brief", "search_history", "read_turn", "use_image"]
+        ["get_deck", "get_standard", "read_slide", "write_slide", "edit_slide", "add_slides", "delete_slides", "move_slide", "set_slides_info", "set_deck_info", "set_theme", "create_deck", "view_slides", "check_deck", "read_attachment", "view_attachment", "update_brief", "search_history", "read_turn", "use_image", "read_deck_text", "patch_deck_text", "use_skill", "read_skill_file"]
     );
     assert_eq!(TOOLS[2].input_schema, json!({ "type": "object", "properties": { "slide": { "type": "integer", "description": "số slide, từ 1" } }, "required": ["slide"], "additionalProperties": false }));
 }
@@ -251,4 +257,65 @@ async fn mcp_can_ma_bi_mat_chan_trang_web_bao_loi_cong_cu() {
     let r = c.get(&m.url).header("authorization", tok.unwrap()).send().await.unwrap();
     assert_eq!(r.status(), 405);
     m.close();
+}
+
+#[tokio::test]
+async fn read_deck_text_va_patch_deck_text_hoan_tac() {
+    let x = setup();
+    let cfg_path = x.dir.join("assets/config.js");
+    let cfg_orig = std::fs::read_to_string(&cfg_path).unwrap();
+    let slide1 = x.deck().slides[0].file.clone();
+    let html_path = x.dir.join(&slide1);
+    let orig_html = std::fs::read_to_string(&html_path).unwrap();
+    // Chèn HTML comment có chữ sai để chắc chắn tool bỏ qua comment và giữ nguyên byte-exact.
+    let seeded = orig_html.replace(
+        "<body>",
+        "<body><!-- comment lỗi  chính tả không được sửa -->",
+    );
+    std::fs::write(&html_path, &seeded).unwrap();
+    let before = x.snap();
+
+    let raw_json = x.call("read_deck_text", json!({ "slides": [1] })).await.unwrap();
+    assert!(!raw_json.contains("comment lỗi"));
+    let parsed: Vec<Value> = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(parsed.len(), 1);
+    let blocks = parsed[0]["blocks"].as_array().unwrap();
+    assert!(blocks.iter().any(|b| b["scope"] == "title" || b["scope"] == "body"));
+    let target_block = blocks.iter().find(|b| b["scope"] == "body" && b["text"].as_str().is_some_and(|t| t.chars().count() >= 3)).unwrap().clone();
+    let bid = target_block["id"].as_str().unwrap().to_string();
+    let old_txt = target_block["text"].as_str().unwrap().to_string();
+    let new_txt = format!("{old_txt} [đã soát]");
+
+    let mut patches = vec![json!({ "slide": 1, "blockId": bid, "find": old_txt, "replace": new_txt })];
+    let has_t1 = blocks.iter().any(|b| b["id"] == "t1");
+    if has_t1 {
+        let t1 = blocks.iter().find(|b| b["id"] == "t1").unwrap()["text"].as_str().unwrap();
+        patches.push(json!({ "slide": 1, "blockId": "t1", "find": t1, "replace": format!("{t1} v2") }));
+    }
+
+    let res = x.call("patch_deck_text", json!({ "patches": patches })).await.unwrap();
+    assert!(res.contains("Đã sửa"));
+    let after_html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(after_html.contains("<!-- comment lỗi  chính tả không được sửa -->"));
+    assert!(after_html.contains("[đã soát]"));
+    if has_t1 {
+        assert!(std::fs::read_to_string(&cfg_path).unwrap().contains("v2"));
+    } else {
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), cfg_orig);
+    }
+
+    // Hoàn tác cả lượt phải trả nguyên HTML và config.js
+    x.turn().lock().unwrap().undo().unwrap();
+    assert_eq!(x.snap(), before);
+}
+
+#[test]
+fn review_offline_tren_goi_mau_khong_panic() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../goi-mau");
+    let ops = FileDeck::new();
+    ops.open_dir(&dir).unwrap();
+    let (slides, issues) = ai::spell::review_offline(&ops).unwrap();
+    let _toks = ai::spell::estimate_review_tokens(&slides);
+    assert_eq!(slides.len(), 3);
+    assert!(!issues.is_empty());
 }

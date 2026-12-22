@@ -76,6 +76,39 @@ impl Prefs {
     }
     pub fn notes_size(&self) -> f32 { self.raw.get("notesSize").and_then(Value::as_f64).unwrap_or(22.0).clamp(14.0, 48.0) as f32 }
     pub fn set_notes_size(&mut self, v: f32) { self.raw.insert("notesSize".into(), json!(v.clamp(14.0, 48.0).round())); }
+    /// Tỉ lệ chiều cao khay ghi chú theo cửa sổ (mặc định 0.19).
+    pub fn notes_ratio(&self) -> f32 {
+        self.raw.get("notesRatio").and_then(Value::as_f64).unwrap_or(crate::layout::DEFAULT_NOTES_RATIO as f64)
+            .clamp(crate::layout::MIN_NOTES_RATIO as f64, crate::layout::MAX_NOTES_RATIO as f64) as f32
+    }
+    pub fn set_notes_ratio(&mut self, v: f32) {
+        let clamped = (v.clamp(crate::layout::MIN_NOTES_RATIO, crate::layout::MAX_NOTES_RATIO) * 1000.0).round() / 1000.0;
+        self.raw.insert("notesRatio".into(), json!(clamped));
+    }
+    pub fn deck_left_ratio(&self) -> f32 {
+        self.raw.get("deckLeftRatio").and_then(Value::as_f64).unwrap_or(crate::layout::DEFAULT_DECK_LEFT_RATIO as f64)
+            .clamp(crate::layout::MIN_DECK_LEFT_RATIO as f64, crate::layout::MAX_DECK_LEFT_RATIO as f64) as f32
+    }
+    pub fn set_deck_left_ratio(&mut self, v: f32) {
+        let clamped = (v.clamp(crate::layout::MIN_DECK_LEFT_RATIO, crate::layout::MAX_DECK_LEFT_RATIO) * 1000.0).round() / 1000.0;
+        self.raw.insert("deckLeftRatio".into(), json!(clamped));
+    }
+    pub fn edit_left_ratio(&self) -> f32 {
+        self.raw.get("editLeftRatio").and_then(Value::as_f64).unwrap_or(crate::layout::DEFAULT_EDIT_LEFT_RATIO as f64)
+            .clamp(crate::layout::MIN_EDIT_LEFT_RATIO as f64, crate::layout::MAX_EDIT_LEFT_RATIO as f64) as f32
+    }
+    pub fn set_edit_left_ratio(&mut self, v: f32) {
+        let clamped = (v.clamp(crate::layout::MIN_EDIT_LEFT_RATIO, crate::layout::MAX_EDIT_LEFT_RATIO) * 1000.0).round() / 1000.0;
+        self.raw.insert("editLeftRatio".into(), json!(clamped));
+    }
+    pub fn edit_right_ratio(&self) -> f32 {
+        self.raw.get("editRightRatio").and_then(Value::as_f64).unwrap_or(crate::layout::DEFAULT_EDIT_RIGHT_RATIO as f64)
+            .clamp(crate::layout::MIN_EDIT_RIGHT_RATIO as f64, crate::layout::MAX_EDIT_RIGHT_RATIO as f64) as f32
+    }
+    pub fn set_edit_right_ratio(&mut self, v: f32) {
+        let clamped = (v.clamp(crate::layout::MIN_EDIT_RIGHT_RATIO, crate::layout::MAX_EDIT_RIGHT_RATIO) * 1000.0).round() / 1000.0;
+        self.raw.insert("editRightRatio".into(), json!(clamped));
+    }
     pub fn swapped(&self) -> bool { self.raw.get("swapped").and_then(Value::as_bool).unwrap_or(false) }
     pub fn set_swapped(&mut self, v: bool) { self.raw.insert("swapped".into(), json!(v)); }
     /// Màn cho khán giả đã chọn ("x,y" của màn); None = tự động

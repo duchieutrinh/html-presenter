@@ -174,10 +174,12 @@ fn slides(a: &App) -> Element<'_, Msg> {
     col = col.push(ai_box(a));
     col = col.push(container(row![
         icon(ic::BOPEN, 18.0, pl.ico),
-        text("Kéo thả thư mục gói slide hoặc file .zip vào đây").size(14).color(pl.ico),
+        text("Kéo thả thư mục slide, .zip hoặc PowerPoint (.pptx, .ppt) vào đây").size(14).color(pl.ico),
         text("hoặc").size(14).color(pl.ico),
-        button(text("chọn từ máy…").size(14).font(MEDIUM).color(pl.acc)).padding(0).style(|_, _| button::Style::default()).on_press(Msg::PickFolder),
-    ].spacing(6).align_y(Alignment::Center)).center_x(Length::Fill).padding([24, 16]));
+        button(text("chọn thư mục…").size(14).font(MEDIUM).color(pl.acc)).padding(0).style(|_, _| button::Style::default()).on_press(Msg::PickFolder),
+        text("·").size(14).color(pl.muted2),
+        button(text("chọn file (.zip/.pptx)…").size(14).font(MEDIUM).color(pl.acc)).padding(0).style(|_, _| button::Style::default()).on_press(Msg::PickFile),
+    ].spacing(6).align_y(Alignment::Center).wrap()).center_x(Length::Fill).padding([24, 16]));
     col = col.push(Space::new().height(16)).push(text("Bộ slide của tôi").size(14).font(SEMI).color(pl.ink)).push(Space::new().height(10));
     if a.library.is_empty() {
         col = col.push(container(text("Chưa có bộ slide nào. Mở một gói slide hoặc nhờ AI tạo.").size(14).color(pl.muted2)).padding(16).width(Length::Fill).style(panel(pl.surface, 14.0, Some(pl.line))));

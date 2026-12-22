@@ -162,6 +162,7 @@ pub struct Tools {
     pub ops: Arc<dyn DeckOps>,
     pub shots: Arc<dyn Screenshotter>,
     pub attach: Attachments,
+    pub library: Arc<crate::library::Library>,
     pub env: Arc<dyn ToolEnv>,
 }
 
@@ -350,6 +351,13 @@ impl Tools {
                         out.push(format!("Slide {}: chưa có ghi chú người nói", i + 1));
                     }
                 }
+                if let Some(fonts) = deck::read_deck_fonts(&d.root) {
+                    if let Some(ws) = fonts.get("warnings").and_then(Value::as_array) {
+                        for w in ws.iter().filter_map(Value::as_str) {
+                            out.push(format!("Lưu ý font: {w}"));
+                        }
+                    }
+                }
                 Ok(text(if out.is_empty() { format!("Không có lỗi ({} slide).", d.slides.len()) } else { out.join("\n") }))
             }
             "read_attachment" => {
@@ -401,6 +409,39 @@ impl Tools {
                 let src = self.tx(|touch| self.ops.upload(&d.slides[0].file, &at.name, &bytes, touch))?;
                 Ok(text(format!("Dùng trong slide: <img src=\"{src}\" alt=\"\">")))
             }
+            "read_deck_text" => {
+                let filter: Option<Vec<usize>> = g("slides")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| js_int(Some(v)).filter(|&n| n >= 1).map(|n| n as usize)).collect());
+                let slides = crate::spell::extract_deck_texts(self.ops.as_ref(), filter.as_deref())?;
+                Ok(text_json(edit::spell::compact_json(&slides)))
+            }
+            "patch_deck_text" => {
+                let raw = g("patches").and_then(Value::as_array).ok_or("patches is not iterable")?;
+                let mut patches = Vec::new();
+                for p in raw {
+                    let slide = js_int(p.get("slide")).filter(|&n| n >= 1).ok_or("slide không hợp lệ")? as usize;
+                    let block_id = js(p.get("blockId"));
+                    let find = js(p.get("find"));
+                    let replace = js(p.get("replace"));
+                    patches.push((slide, edit::spell::TextPatch { block_id, find, replace }));
+                }
+                let rep = self.tx(|touch| crate::spell::apply_deck_patches(self.ops.as_ref(), &patches, None, touch))?;
+                let mut msg = format!("Đã sửa {} chỗ ở {} slide.", rep.applied, rep.changed_slides.len());
+                if !rep.skipped.is_empty() {
+                    msg.push_str(&format!(" Bỏ qua: {}", rep.skipped.join(" · ")));
+                }
+                Ok(text(msg))
+            }
+            "use_skill" => {
+                let id = js(g("id"));
+                Ok(text(self.library.guide(&id)?))
+            }
+            "read_skill_file" => {
+                let id = js(g("id"));
+                let file = js(g("file"));
+                Ok(text(self.library.file(&id, &file)?))
+            }
             _ => Err(format!("Không có công cụ {name}")),
         }
     }
@@ -429,12 +470,16 @@ impl Tools {
                 o
             })
             .collect();
-        Ok(text_json(json!({
+        let mut info = json!({
             "title": d.title, "standard": !root.is_empty(), "size": [d.size.0, d.size.1],
             "slides": slides, "colors": colors,
             "images": images.into_iter().take(60).map(|f| format!("assets/img/{f}")).collect::<Vec<_>>(),
             "attachments": self.env.files(),
-        })))
+        });
+        if let Some(fonts) = deck::read_deck_fonts(&d.root) {
+            info["fonts"] = fonts;
+        }
+        Ok(text_json(info))
     }
 
     fn add_slides(&self, a: &Value) -> R<Vec<Content>> {

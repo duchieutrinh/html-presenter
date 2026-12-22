@@ -79,6 +79,233 @@ pub fn transition_ms(kind: &str, dur: f64, fade: bool, fade_s: f64) -> u32 {
     (s * 1000.0).round() as u32
 }
 
+/// Nhận diện thẻ HTML có tính tương tác (không biến thao tác click thành chuyển slide).
+pub fn is_interactive_tag(tag: &str) -> bool {
+    matches!(
+        tag.to_ascii_lowercase().as_str(),
+        "video" | "audio" | "button" | "a" | "input" | "textarea" | "select" | "option"
+            | "label" | "summary" | "details" | "iframe" | "object" | "embed" | "canvas"
+    )
+}
+
+/// Nhận diện ARIA role có tính tương tác.
+pub fn is_interactive_role(role: &str) -> bool {
+    matches!(
+        role.to_ascii_lowercase().as_str(),
+        "button" | "link" | "tab" | "checkbox" | "radio" | "switch"
+            | "slider" | "menuitem" | "option" | "textbox" | "combobox" | "listbox"
+    )
+}
+
+/// Kiểm tra có chữ đang được bôi đen trong window của iframe không.
+fn has_text_selection(fw: &Window) -> bool {
+    let Ok(Some(sel)) = fw.get_selection() else { return false };
+    sel.to_string().as_string().is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Phát hiện click có rơi vào phần tử tương tác (hoặc tổ tiên tương tác) trong iframe slide hay không.
+/// Chú ý cross-realm: KHÔNG dùng `dyn_into::<Element>()` trên node thuộc `iframe.content_document()`.
+fn target_is_interactive(e: &MouseEvent, fw: &Window) -> bool {
+    let Some(mut cur_val) = e.target().map(JsValue::from) else { return false };
+    // Nếu là Text node (nodeType == 3) thì leo lên parentElement
+    if js_get(&cur_val, "nodeType").as_f64() == Some(3.0) {
+        cur_val = js_get(&cur_val, "parentElement");
+    }
+    let mut hops = 0u32;
+    while !cur_val.is_null() && !cur_val.is_undefined() && hops < 24 {
+        hops += 1;
+        if js_get(&cur_val, "nodeType").as_f64() != Some(1.0) {
+            break;
+        }
+        let el: web_sys::Element = cur_val.clone().unchecked_into();
+        let tag = js_get(&cur_val, "tagName").as_string().unwrap_or_default().to_ascii_lowercase();
+        if tag == "html" || tag == "body" {
+            break;
+        }
+        let id = js_get(&cur_val, "id").as_string().unwrap_or_default();
+        if id == "fit" || el.class_list().contains("stage") {
+            break;
+        }
+        if is_interactive_tag(&tag) {
+            return true;
+        }
+        for attr in ["onclick", "controls", "data-interactive", "data-clickable"] {
+            if el.has_attribute(attr) {
+                return true;
+            }
+        }
+        if let Some(ce) = el.get_attribute("contenteditable") {
+            if ce.is_empty() || ce.eq_ignore_ascii_case("true") {
+                return true;
+            }
+        }
+        if let Some(ti) = el.get_attribute("tabindex") {
+            if ti.trim() != "-1" {
+                return true;
+            }
+        }
+        if let Some(role) = el.get_attribute("role") {
+            if is_interactive_role(&role) {
+                return true;
+            }
+        }
+        if let Ok(Some(cs)) = fw.get_computed_style(&el) {
+            if cs.get_property_value("cursor").ok().as_deref() == Some("pointer") {
+                return true;
+            }
+        }
+        cur_val = js_get(&cur_val, "parentElement");
+    }
+    false
+}
+
+/// Gắn bắt phím, di chuột, click nền thông minh và đồng bộ `<video>`/`<audio>` bên trong iframe slide.
+fn hook_frame_interaction(f: &HtmlIFrameElement) {
+    let (Some(d), Some(fw)) = (frame_doc(f), f.content_window()) else { return };
+    if js_get(&d, "_odHooked").is_truthy() {
+        return;
+    }
+    js_set(&d, "_odHooked", true.into());
+
+    let look = ST.with(|st| st.borrow().o.look.clone());
+
+    // 1. Chuyển phím về app (giữ nguyên phím gõ khi người dùng đang nhập trong <input>/<textarea>/<select>)
+    let keys = Closure::<dyn FnMut(KeyboardEvent)>::new(move |e: KeyboardEvent| {
+        if let Some(t) = e.target().map(JsValue::from) {
+            if js_get(&t, "nodeType").as_f64() == Some(1.0) {
+                let tag = js_get(&t, "tagName").as_string().unwrap_or_default();
+                let editable = js_get(&t, "isContentEditable").is_truthy();
+                if crate::is_typing_target(&tag, editable) {
+                    return;
+                }
+            }
+        }
+        let mods = e.ctrl_key() || e.alt_key() || e.meta_key();
+        post(&crate::key_message(&e.key(), mods));
+        if !mods {
+            e.prevent_default();
+            e.stop_immediate_propagation();
+        }
+    });
+    let _ = fw.add_event_listener_with_callback_and_bool("keydown", keys.as_ref().unchecked_ref(), true);
+    keys.forget();
+
+    // 2. Đánh thức con trỏ trên màn khán giả khi di chuột bên trong iframe
+    let mm = Closure::<dyn FnMut(MouseEvent)>::new(move |_: MouseEvent| {
+        crate::overlay::wake_cursor();
+    });
+    let _ = d.add_event_listener_with_callback("mousemove", mm.as_ref().unchecked_ref());
+    mm.forget();
+
+    // 3. Click nền (bubble phase): chỉ chuyển slide khi KHÔNG bấm vào phần tử tương tác & KHÔNG khoá tương tác
+    let fw_click = fw.clone();
+    let clk = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
+        if e.button() != 0 || e.default_prevented() || crate::overlay::drawing() {
+            return;
+        }
+        let (look, locked) = ST.with(|st| {
+            let s = st.borrow();
+            (s.o.look.clone(), s.interact_lock)
+        });
+        if locked || look == "home" || look == "next" {
+            return;
+        }
+        if has_text_selection(&fw_click) || target_is_interactive(&e, &fw_click) {
+            return;
+        }
+        post(r#"{"kind":"click","button":0}"#);
+    });
+    let _ = d.add_event_listener_with_callback_and_bool("click", clk.as_ref().unchecked_ref(), false);
+    clk.forget();
+
+    // 4. Chuột phải lùi slide trên màn khán giả khi bấm nền trống
+    let fw_ctx = fw.clone();
+    let ctx = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
+        let (look, locked) = ST.with(|st| {
+            let s = st.borrow();
+            (s.o.look.clone(), s.interact_lock)
+        });
+        if look == "audience" && !locked && !crate::overlay::drawing() && !target_is_interactive(&e, &fw_ctx) {
+            e.prevent_default();
+            post(r#"{"kind":"click","button":2}"#);
+        }
+    });
+    let _ = d.add_event_listener_with_callback_and_bool("contextmenu", ctx.as_ref().unchecked_ref(), false);
+    ctx.forget();
+
+    // 5. Nhấp đúp ở màn xem trước (`home`) để bắt đầu trình chiếu (trừ khi bấm đúp video/nút)
+    let fw_dbl = fw.clone();
+    let dbl = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
+        let look = ST.with(|st| st.borrow().o.look.clone());
+        if look == "home" && !target_is_interactive(&e, &fw_dbl) {
+            post(r#"{"kind":"dblclick"}"#);
+        }
+    });
+    let _ = d.add_event_listener_with_callback_and_bool("dblclick", dbl.as_ref().unchecked_ref(), false);
+    dbl.forget();
+
+    // 6. Đồng bộ <video>/<audio> giữa màn người trình bày và màn khán giả
+    if look == "presenter" || look == "audience" {
+        if let Ok(list) = d.query_selector_all("video,audio") {
+            for idx in 0..list.length() {
+                let Some(m) = list.item(idx).map(|n| n.unchecked_into::<HtmlElement>()) else { continue };
+                if look == "presenter" {
+                    // Tránh vang 2 luồng âm thanh cùng lúc khi trình chiếu trên cùng một máy
+                    js_set(&m, "muted", true.into());
+                }
+                for act in ["play", "pause", "seeked"] {
+                    let m_ev = m.clone();
+                    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+                        if js_get(&m_ev, "_odSync").is_truthy() {
+                            return;
+                        }
+                        let t = js_get(&m_ev, "currentTime").as_f64().unwrap_or(0.0);
+                        post(&serde_json::json!({ "kind": "media", "idx": idx, "act": act, "t": t }).to_string());
+                    });
+                    let _ = m.add_event_listener_with_callback(act, cb.as_ref().unchecked_ref());
+                    cb.forget();
+                }
+            }
+        }
+    }
+}
+
+/// Khóa / mở chuyển slide khi bấm nền để tương tác tự do trong slide (`I`).
+#[wasm_bindgen]
+pub fn set_interact(on: bool) {
+    ST.with(|st| st.borrow_mut().interact_lock = on);
+}
+
+/// Đồng bộ thao tác play/pause/seek của `<video>`/`<audio>` từ màn bên kia.
+#[wasm_bindgen]
+pub fn sync_media(idx: u32, act: &str, t: f64) {
+    let (f_opt, is_presenter) = ST.with(|st| {
+        let s = st.borrow();
+        (s.frames[s.front].el.clone(), s.o.look == "presenter")
+    });
+    let Some(f) = f_opt else { return };
+    let Some(d) = frame_doc(&f) else { return };
+    let Ok(list) = d.query_selector_all("video,audio") else { return };
+    let Some(m) = list.item(idx).map(|n| n.unchecked_into::<HtmlElement>()) else { return };
+
+    js_set(&m, "_odSync", true.into());
+    let m_reset = m.clone();
+    timeout(300, move || js_set(&m_reset, "_odSync", JsValue::UNDEFINED));
+
+    if is_presenter {
+        js_set(&m, "muted", true.into());
+    }
+    let cur_t = js_get(&m, "currentTime").as_f64().unwrap_or(0.0);
+    if t.is_finite() && (cur_t - t).abs() > 0.35 {
+        js_set(&m, "currentTime", t.into());
+    }
+    match act {
+        "play" => { let _ = js_call0(&m, "play"); }
+        "pause" => { let _ = js_call0(&m, "pause"); }
+        _ => {}
+    }
+}
+
 /// Phép biến đổi co giãn sân khấu W×H vào khung cw×ch, căn giữa.
 pub fn fit_transform(w: f64, h: f64, cw: f64, ch: f64) -> String {
     let s = (cw / w).min(ch / h);
@@ -114,6 +341,7 @@ struct Stage {
     swap_timer: Option<i32>,
     done_timer: Option<i32>,
     in_transition: bool,
+    interact_lock: bool,
 }
 
 thread_local! { static ST: RefCell<Stage> = RefCell::new(Stage::default()); }
@@ -170,12 +398,13 @@ fn hold_media(f: &HtmlIFrameElement) {
         js_call0(m, "pause");
     });
 }
-fn release_media(f: &HtmlIFrameElement) {
+fn release_media(f: &HtmlIFrameElement, is_presenter: bool) {
     each_media(f, |m| {
         let h = js_get(m, "_odHeld");
         if h.is_undefined() { return }
         js_set(m, "_odHeld", JsValue::UNDEFINED);
-        js_set(m, "muted", js_get(&h, "muted"));
+        let orig_muted = js_get(&h, "muted");
+        js_set(m, "muted", if is_presenter { true.into() } else { orig_muted });
         if js_get(&h, "auto").is_truthy() { js_set(m, "currentTime", 0.into()); js_call0(m, "play"); }
     });
 }
@@ -329,7 +558,8 @@ fn swap() {
         let (old, nu) = (st.el(old_i), st.el(nu_i));
         let t = if st.o.fade { st.trans.clone() } else { "none".to_string() };
         let ms = transition_ms(&t, st.dur, st.o.fade, st.o.fade_s);
-        release_media(&nu);
+        let is_presenter = st.o.look == "presenter";
+        release_media(&nu, is_presenter);
         hold_media(&old);
         st.busy = true;
         if let Some((k_new, k_old)) = moves(&t) {
@@ -529,8 +759,14 @@ pub fn boot(search: &str) -> Result<(), JsValue> {
         let _ = f.set_attribute("tabindex", "-1");
         let _ = f.set_attribute("allow", "autoplay; fullscreen");
         let onload = Closure::<dyn FnMut()>::new(move || {
-            let (gen, back) = ST.with(|st| { let st = st.borrow(); (st.frames[i].gen, st.back() == i && st.frames[i].file.is_some()) });
-            if back { ST.with(|st| hold_media(&st.borrow().el(i))) }
+            let (gen, back, f_opt) = ST.with(|st| {
+                let st = st.borrow();
+                (st.frames[i].gen, st.back() == i && st.frames[i].file.is_some(), st.frames[i].el.clone())
+            });
+            if let Some(el) = f_opt {
+                if back { hold_media(&el); }
+                hook_frame_interaction(&el);
+            }
             // slide không theo giao thức "ready": coi là sẵn sàng 300 ms sau khi tải xong
             timeout(300, move || is_ready(i, gen));
         });
@@ -551,22 +787,86 @@ pub fn boot(search: &str) -> Result<(), JsValue> {
     w.add_event_listener_with_callback("message", msg.as_ref().unchecked_ref())?;
     msg.forget();
 
-    // lớp phủ trong suốt: nhận bấm chuột thay iframe, giữ phím ở trang sân khấu
+    // lớp phủ trong suốt: chỉ chắn chuột khi bật bút laser / bút vẽ hoặc ở ô "Tiếp theo"
     if let Some(cover) = d.get_element_by_id("cover") {
         let click = Closure::<dyn FnMut(MouseEvent)>::new(|e: MouseEvent| {
             // đang cầm bút laser / bút vẽ: nhấp trái là nét vẽ, không phải "slide sau"
             if !crate::overlay::click_allowed(if crate::overlay::drawing() { "on" } else { "" }, e.button()) { return }
+            let locked = ST.with(|st| st.borrow().interact_lock);
+            if locked { return }
             post(&format!(r#"{{"kind":"click","button":{}}}"#, e.button()))
         });
         cover.add_event_listener_with_callback("mousedown", click.as_ref().unchecked_ref())?;
         click.forget();
-        let dbl = Closure::<dyn FnMut(MouseEvent)>::new(|_| if !crate::overlay::drawing() { post(r#"{"kind":"dblclick"}"#) });
+        let dbl = Closure::<dyn FnMut(MouseEvent)>::new(|_| {
+            if !crate::overlay::drawing() && !ST.with(|st| st.borrow().interact_lock) {
+                post(r#"{"kind":"dblclick"}"#)
+            }
+        });
         cover.add_event_listener_with_callback("dblclick", dbl.as_ref().unchecked_ref())?;
         dbl.forget();
         let ctx = Closure::<dyn FnMut(MouseEvent)>::new(|e: MouseEvent| e.prevent_default());
         cover.add_event_listener_with_callback("contextmenu", ctx.as_ref().unchecked_ref())?;
         ctx.forget();
     }
+    // lớp thông báo đen/trắng/kết thúc: bấm để thoát lớp phủ hoặc kết thúc buổi chiếu
+    if let Some(msg) = d.get_element_by_id("msg") {
+        let mclick = Closure::<dyn FnMut(MouseEvent)>::new(|e: MouseEvent| {
+            post(&format!(r#"{{"kind":"click","button":{}}}"#, e.button()))
+        });
+        msg.add_event_listener_with_callback("mousedown", mclick.as_ref().unchecked_ref())?;
+        mclick.forget();
+        let mctx = Closure::<dyn FnMut(MouseEvent)>::new(|e: MouseEvent| e.prevent_default());
+        msg.add_event_listener_with_callback("contextmenu", mctx.as_ref().unchecked_ref())?;
+        mctx.forget();
+    }
+    // vùng viền đen letterbox bên ngoài #stage (bỏ qua thẻ #qrFloat và khi đang vẽ/khóa tương tác)
+    let in_qr = |e: &MouseEvent| -> bool {
+        e.target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|el| el.closest("#qrFloat").ok().flatten().is_some())
+    };
+    let bg_click = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
+        if e.button() != 0 || crate::overlay::drawing() || in_qr(&e) {
+            return;
+        }
+        let (look, locked) = ST.with(|st| {
+            let s = st.borrow();
+            (s.o.look.clone(), s.interact_lock)
+        });
+        if locked || look == "home" || look == "next" {
+            return;
+        }
+        post(r#"{"kind":"click","button":0}"#);
+    });
+    d.add_event_listener_with_callback("click", bg_click.as_ref().unchecked_ref())?;
+    bg_click.forget();
+    let bg_dbl = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
+        if crate::overlay::drawing() || in_qr(&e) {
+            return;
+        }
+        let look = ST.with(|st| st.borrow().o.look.clone());
+        if look == "home" {
+            post(r#"{"kind":"dblclick"}"#);
+        }
+    });
+    d.add_event_listener_with_callback("dblclick", bg_dbl.as_ref().unchecked_ref())?;
+    bg_dbl.forget();
+    let bg_ctx = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
+        if crate::overlay::drawing() || in_qr(&e) {
+            return;
+        }
+        let (look, locked) = ST.with(|st| {
+            let s = st.borrow();
+            (s.o.look.clone(), s.interact_lock)
+        });
+        if look == "audience" && !locked {
+            e.prevent_default();
+            post(r#"{"kind":"click","button":2}"#);
+        }
+    });
+    d.add_event_listener_with_callback("contextmenu", bg_ctx.as_ref().unchecked_ref())?;
+    bg_ctx.forget();
     let keys = Closure::<dyn FnMut(KeyboardEvent)>::new(|e: KeyboardEvent| {
         let mods = e.ctrl_key() || e.alt_key() || e.meta_key();
         post(&crate::key_message(&e.key(), mods));
@@ -622,5 +922,20 @@ mod tests {
     fn encodes_like_encode_uri() {
         assert_eq!(encode_path("slides/a b#1?.html"), "slides/a%20b%231%3F.html");
         assert_eq!(encode_path("ảnh.html"), "%E1%BA%A3nh.html");
+    }
+
+    #[test]
+    fn interactive_tags_and_roles() {
+        for t in ["video", "VIDEO", "audio", "button", "a", "input", "textarea", "select", "iframe", "canvas", "details", "summary"] {
+            assert!(is_interactive_tag(t), "{t}");
+        }
+        for t in ["div", "span", "p", "h1", "section", "img"] {
+            assert!(!is_interactive_tag(t), "{t}");
+        }
+        for r in ["button", "link", "tab", "checkbox", "slider", "textbox"] {
+            assert!(is_interactive_role(r), "{r}");
+        }
+        assert!(!is_interactive_role("presentation"));
+        assert!(!is_interactive_role(""));
     }
 }

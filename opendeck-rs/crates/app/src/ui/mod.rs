@@ -4,11 +4,13 @@ pub mod ai;
 pub mod connect;
 pub mod guide;
 pub mod deckview;
+pub mod diff_review;
 pub mod editview;
 pub mod engage;
 pub mod icons;
 pub mod presenter;
 pub mod shell;
+pub mod skills;
 pub mod start;
 pub mod style;
 
@@ -36,6 +38,8 @@ pub fn view(a: &App, id: window::Id) -> Element<'_, Msg> {
     if let Some(m) = shell::menu_layer(a) { st = st.push(m); }
     if let Some(x) = shell::export_layer(a) { st = st.push(x); }
     if let Some(c) = connect::layer(a) { st = st.push(c); }
+    if let Some(s) = diff_review::layer(a) { st = st.push(s); }
+    if let Some(k) = skills::layer(a) { st = st.push(k); }
     if let Some(g) = guide::layer(a) { st = st.push(g); }
     if let Some(t) = shell::toast_layer(a) { st = st.push(t); }
     resize_edges(st.into())

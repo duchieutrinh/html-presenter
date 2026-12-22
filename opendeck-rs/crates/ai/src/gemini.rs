@@ -332,6 +332,120 @@ pub async fn list_models(key: &str, base_url: Option<&str>) -> Vec<ModelInfo> {
     out
 }
 
+/// Gọi Gemini một lượt non-streaming (nhanh, trả JSON trực tiếp, timeout cứng, KHÔNG ngủ chờ 429 im lặng).
+/// Dùng cho tác vụ nền như rà soát chính tả (`disable_thinking = true`), kiểm sâu logic (`disable_thinking = false`),
+/// gom nhóm Q&A, tóm tắt.
+pub async fn complete_gemini_json(
+    account: &Account,
+    system: &str,
+    user: &str,
+    base_url: Option<&str>,
+    timeout_secs: u64,
+    disable_thinking: bool,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    let Some(key) = account.api_key.clone().filter(|k| !k.is_empty()) else {
+        return Err("Chưa có khoá API Gemini.".into());
+    };
+    let model = account.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| MODEL.into());
+    let model = model.strip_prefix("models/").unwrap_or(&model).to_string();
+    let url = format!("{}/models/{}:generateContent", base(base_url), urlencode(&model));
+    let http = client();
+
+    let send_once = |with_mime: bool, think_mode: u8| {
+        // Cấp maxOutputTokens rộng rãi (16384) để model suy luận (vd gemini-4-helium)
+        // không tiêu hết ngân sách output vào token `thought` trước khi viết JSON.
+        let mut gen_cfg = json!({ "maxOutputTokens": 16384 });
+        if with_mime {
+            gen_cfg["responseMimeType"] = json!("application/json");
+        }
+        if think_mode == 1 {
+            gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+        } else if think_mode == 2 {
+            // Kiểm sâu logic: giới hạn suy luận vừa đủ để sâu sắc mà không nuốt hết 16384 output token
+            gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 4096 });
+        }
+        let body = json!({
+            "systemInstruction": { "parts": [{ "text": system }] },
+            "contents": [{ "role": "user", "parts": [{ "text": user }] }],
+            "generationConfig": gen_cfg,
+        })
+        .to_string();
+        http.post(&url)
+            .header("content-type", "application/json")
+            .header("x-goog-api-key", &key)
+            .timeout(Duration::from_secs(timeout_secs))
+            .body(body)
+            .send()
+    };
+
+    let init_think = if disable_thinking { 1 } else { 2 };
+    let mut res = tokio::select! {
+        r = send_once(true, init_think) => r.map_err(|e| {
+            if e.is_timeout() {
+                format!("Gemini ({model}) quá thời gian chờ {timeout_secs}s. Hãy thử đổi sang model nhanh hơn (vd gemini-2.5-flash) hoặc chọn ít slide hơn.")
+            } else {
+                format!("Không nối được tới Gemini ({model}): {e}")
+            }
+        })?,
+        _ = cancel.cancelled() => return Err("Đã dừng phân tích AI.".into()),
+    };
+
+    // Thử lại nếu model không hỗ trợ thinkingBudget hoặc responseMimeType
+    if res.status().as_u16() == 400 {
+        res = tokio::select! {
+            r = send_once(true, 0) => r.map_err(|e| {
+                if e.is_timeout() {
+                    format!("Gemini ({model}) quá thời gian chờ {timeout_secs}s.")
+                } else {
+                    format!("Không nối được tới Gemini ({model}): {e}")
+                }
+            })?,
+            _ = cancel.cancelled() => return Err("Đã dừng phân tích AI.".into()),
+        };
+    }
+    if res.status().as_u16() == 400 {
+        res = tokio::select! {
+            r = send_once(false, 0) => r.map_err(|e| {
+                if e.is_timeout() {
+                    format!("Gemini ({model}) quá thời gian chờ {timeout_secs}s.")
+                } else {
+                    format!("Không nối được tới Gemini ({model}): {e}")
+                }
+            })?,
+            _ = cancel.cancelled() => return Err("Đã dừng phân tích AI.".into()),
+        };
+    }
+
+    if !res.status().is_success() {
+        return Err(problem(res, &model).await.text);
+    }
+
+    let j: Value = tokio::select! {
+        r = res.json::<Value>() => r.map_err(|e| format!("Gemini ({model}) trả dữ liệu lỗi: {e}"))?,
+        _ = cancel.cancelled() => return Err("Đã dừng phân tích AI.".into()),
+    };
+    if let Some(b) = j.get("promptFeedback").and_then(|f| f.get("blockReason")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return Err(format!("Gemini từ chối yêu cầu ({b})."));
+    }
+    let cand = j.get("candidates").and_then(Value::as_array).and_then(|a| a.first());
+    let finish = cand.and_then(|c| c.get("finishReason")).and_then(Value::as_str).unwrap_or("");
+    let thought_toks = j.get("usageMetadata").and_then(|u| u.get("thoughtsTokenCount")).and_then(Value::as_u64).unwrap_or(0);
+    let Some(parts) = cand.and_then(|c| c.get("content")).and_then(|x| x.get("parts")).and_then(Value::as_array) else {
+        return Err(format!("Gemini ({model}) không trả về nội dung (finish={finish}, thought_tokens={thought_toks})."));
+    };
+    let text: String = parts
+        .iter()
+        .filter(|p| !crate::util::truthy(p.get("thought")))
+        .filter_map(|p| p.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("");
+    if text.trim().is_empty() {
+        return Err(format!("Gemini ({model}) không trả về nội dung chữ (finish={finish}, thought_tokens={thought_toks}). Hãy thử đổi sang model nhanh hơn (vd gemini-2.5-flash)."));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

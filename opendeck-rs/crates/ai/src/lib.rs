@@ -16,12 +16,15 @@ pub mod deckops;
 pub mod gemini;
 pub mod guard;
 pub mod history;
+pub mod library;
 pub mod mcp;
 pub mod prompt;
 pub mod run;
 pub mod service;
+pub mod spell;
 pub mod tools;
 pub mod util;
 
 pub use deckops::{changed_slides, DeckOps, DeckView, FileDeck, NoScreens, Screenshotter};
 pub use service::{AiConfig, AiEvent, AiService, SendArgs, UiEvent};
+pub use tokio_util::sync::CancellationToken;

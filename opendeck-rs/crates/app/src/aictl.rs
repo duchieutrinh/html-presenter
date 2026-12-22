@@ -71,6 +71,7 @@ pub struct AiUi {
     pub accounts: Vec<Value>,
     pub account: String,
     pub files: Vec<Value>,
+    pub picked_skills: Vec<String>,
     pub uploading: usize,
     pub input: iced::widget::text_editor::Content,
     pub brief: Vec<(String, String, String)>,
@@ -90,7 +91,7 @@ impl AiUi {
         let svc = AiService::new(AiConfig { data_dir: data_dir.join("ai"), decks_dir: decks_dir.to_path_buf(), can_install: true, gemini_base: None, home_dir: None }, deck.clone(), Arc::new(Shots));
         AiUi {
             svc, deck, opened_rx: rx, key: String::new(), chat: String::new(), chats: vec![], msgs: vec![], running: false, queue: vec![], accounts: vec![],
-            account: String::new(), files: vec![], uploading: 0, input: iced::widget::text_editor::Content::new(), brief: vec![], brief_open: false, del_sure: false, auto: true, conn: Default::default(), home_err: None,
+            account: String::new(), files: vec![], picked_skills: vec![], uploading: 0, input: iced::widget::text_editor::Content::new(), brief: vec![], brief_open: false, del_sure: false, auto: true, conn: Default::default(), home_err: None,
         }
     }
 

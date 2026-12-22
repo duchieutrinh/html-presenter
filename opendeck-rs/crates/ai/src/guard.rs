@@ -172,7 +172,7 @@ pub fn check_slide(html: &str, old: &str, root: &Path, rel: &str) -> Result<Vec<
             return Err("Slide thiếu <section class=\"stage\"> (khung 1920×1080).".into());
         }
         for f in ["assets/deck.js", "assets/config.js"] {
-            if !html.contains(f) {
+            if root.join(f).exists() && !html.contains(f) {
                 return Err(format!("Slide phải nạp ../{f} (số trang, icon, hiệu ứng)."));
             }
         }
@@ -258,6 +258,14 @@ mod tests {
         assert!(check_slide("<p>x</p>", "", d.path(), "slides/01.html").unwrap_err().contains("stage"));
         let no_cfg = page("", "").replace(r#"<script src="../assets/config.js"></script>"#, "");
         assert!(check_slide(&no_cfg, "", d.path(), "slides/01.html").unwrap_err().contains("config.js"));
+        // bộ dùng deck.json + deck.css + deck.js nhưng không có config.js: không được đòi config.js
+        let dj = tempfile::tempdir().unwrap();
+        for f in ["deck.json", "assets/deck.css", "assets/deck.js", "slides/01.html"] {
+            let p = dj.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        }
+        assert!(check_slide(&no_cfg, "", dj.path(), "slides/01.html").unwrap().is_empty());
         // bộ không có deck.css: không đòi khung
         let free = tempfile::tempdir().unwrap();
         assert!(check_slide("<p>x</p>", "", free.path(), "a.html").unwrap().is_empty());

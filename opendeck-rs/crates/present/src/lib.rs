@@ -26,6 +26,7 @@ pub enum Cmd {
     StepTotal(u32),
     /// mục tiêu đếm ngược (giây), 0 = đếm xuôi
     TimerTarget(u64),
+    Interact,
     Laser, Pen, ClearInk,
     Grid,
     /// Enter: nhảy tới số đang gõ, không có số thì như Next
@@ -47,6 +48,7 @@ pub fn key_cmd(key: &str, ctrl_alt_meta: bool) -> Option<Cmd> {
         "r" | "R" => Cmd::Replay,
         "Tab" => Cmd::Swap,
         "g" | "G" | "-" => Cmd::Grid,
+        "i" | "I" => Cmd::Interact,
         "l" | "L" => Cmd::Laser,
         "d" | "D" => Cmd::Pen,
         "c" | "C" => Cmd::ClearInk,
@@ -108,6 +110,8 @@ pub struct Show {
     pub step: u32,
     pub step_total: u32,
     pub target_s: u64,
+    /// khoá chuyển slide khi bấm nền để tương tác tự do trong slide
+    pub interact: bool,
     pub draw: Option<Draw>,
     pub draw_color: String,
     /// tăng mỗi lần xoá nét vẽ
@@ -121,7 +125,7 @@ impl Show {
         let mut timer = Timer::default();
         timer.start_at(now);
         Show { index, total, screen: None, timer, typed: None, max_reached: index, replay: 0, swapped: false, ended: false,
-            step: 0, step_total: 0, target_s: 0, draw: None, draw_color: "#ff3b30".into(), clear_ink: 0, grid: false }
+            step: 0, step_total: 0, target_s: 0, interact: false, draw: None, draw_color: "#ff3b30".into(), clear_ink: 0, grid: false }
     }
 
     fn go(&mut self, i: usize) {
@@ -158,8 +162,24 @@ impl Show {
             Cmd::Goto(i) => { self.grid = false; self.go(i) }
             Cmd::StepTotal(n) => { self.step_total = n; self.step = self.step.min(n) }
             Cmd::TimerTarget(s) => self.target_s = s,
-            Cmd::Laser => self.draw = if self.draw == Some(Draw::Laser) { None } else { Some(Draw::Laser) },
-            Cmd::Pen => self.draw = if self.draw == Some(Draw::Pen) { None } else { Some(Draw::Pen) },
+            Cmd::Interact => {
+                self.interact = !self.interact;
+                if self.interact {
+                    self.draw = None;
+                }
+            }
+            Cmd::Laser => {
+                self.draw = if self.draw == Some(Draw::Laser) { None } else { Some(Draw::Laser) };
+                if self.draw.is_some() {
+                    self.interact = false;
+                }
+            }
+            Cmd::Pen => {
+                self.draw = if self.draw == Some(Draw::Pen) { None } else { Some(Draw::Pen) };
+                if self.draw.is_some() {
+                    self.interact = false;
+                }
+            }
             Cmd::ClearInk => self.clear_ink += 1,
             Cmd::Grid => self.grid = !self.grid,
             Cmd::Enter => {}
@@ -177,4 +197,32 @@ impl Show {
     }
 
     pub fn next_index(&self) -> Option<usize> { (self.index + 1 < self.total).then_some(self.index + 1) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interact_toggles_and_excludes_draw_tools() {
+        assert_eq!(key_cmd("i", false), Some(Cmd::Interact));
+        assert_eq!(key_cmd("I", false), Some(Cmd::Interact));
+        assert_eq!(key_cmd("i", true), None);
+        let now = Instant::now();
+        let mut s = Show::new(5, 0, now);
+        assert!(!s.interact);
+        s.run(Cmd::Laser, now);
+        assert_eq!(s.draw, Some(Draw::Laser));
+        s.run(Cmd::Interact, now);
+        assert!(s.interact);
+        assert_eq!(s.draw, None);
+        s.run(Cmd::Pen, now);
+        assert_eq!(s.draw, Some(Draw::Pen));
+        assert!(!s.interact);
+        s.run(Cmd::Interact, now);
+        assert!(s.interact);
+        assert_eq!(s.draw, None);
+        s.run(Cmd::Interact, now);
+        assert!(!s.interact);
+    }
 }

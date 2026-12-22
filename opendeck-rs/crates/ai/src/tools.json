@@ -494,5 +494,106 @@
    ],
    "additionalProperties": false
   }
+ },
+ {
+  "name": "read_deck_text",
+  "description": "Đọc chỉ phần chữ của bộ slide (Title: tiêu đề sidebar/HTML, Body: chữ hiển thị, Notes: ghi chú người nói) dạng JSON gọn — bỏ qua HTML/CSS/SVG/comment. Luôn ưu tiên dùng công cụ này khi rà soát chính tả, dấu câu, hoặc nội dung toàn bài để tiết kiệm token.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "slides": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     },
+     "description": "danh sách số slide (từ 1). Bỏ trống để đọc cả bộ."
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "patch_deck_text",
+  "description": "Sửa chữ xác định theo blockId lấy từ read_deck_text (giữ nguyên 100% HTML/CSS/SVG/comment). Với blockId = \"t1\" hoặc \"n0\" sẽ sửa metadata trong deck.json/config.js; còn lại sửa đúng text node.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "patches": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "slide": {
+        "type": "integer",
+        "description": "số slide, từ 1"
+       },
+       "blockId": {
+        "type": "string",
+        "description": "mã khối từ read_deck_text (t1, t2, b1, n0, n1...)"
+       },
+       "find": {
+        "type": "string",
+        "description": "đoạn chữ cũ trong khối (xuất hiện đúng 1 lần)"
+       },
+       "replace": {
+        "type": "string",
+        "description": "đoạn chữ mới"
+       }
+      },
+      "required": [
+       "slide",
+       "blockId",
+       "find",
+       "replace"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "patches"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "use_skill",
+  "description": "Đọc hướng dẫn đầy đủ của một kỹ năng chuyên sâu trong danh mục kỹ năng đang bật.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "mã kỹ năng"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "read_skill_file",
+  "description": "Đọc tài liệu chữ kèm theo của một kỹ năng chuyên sâu.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "mã kỹ năng"
+    },
+    "file": {
+     "type": "string",
+     "description": "đường dẫn tài liệu tương đối"
+    }
+   },
+   "required": [
+    "id",
+    "file"
+   ],
+   "additionalProperties": false
+  }
  }
 ]

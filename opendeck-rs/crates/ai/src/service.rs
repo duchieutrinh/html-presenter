@@ -96,6 +96,9 @@ pub struct SendArgs {
     /// các trang đính kèm (chỉ số từ 0)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<i64>,
+    /// mã các kỹ năng người dùng chọn đính kèm (tối đa 6)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 struct Queued {
@@ -135,6 +138,7 @@ struct Inner {
     ops: Arc<dyn DeckOps>,
     accounts: Arc<Accounts>,
     attach: Attachments,
+    library: Arc<crate::library::Library>,
     tools: Tools,
     st: Mutex<State>,
     events: broadcast::Sender<AiEvent>,
@@ -211,6 +215,10 @@ pub fn label(name: &str, i: &Value) -> String {
         "read_attachment" => "Đọc tài liệu đính kèm".into(),
         "view_attachment" => "Xem ảnh đính kèm".into(),
         "use_image" => "Đưa ảnh vào bộ slide".into(),
+        "read_deck_text" => "Đọc chữ bộ slide".into(),
+        "patch_deck_text" => "Sửa chữ theo khối".into(),
+        "use_skill" => format!("Dùng kỹ năng: {}", g("id")),
+        "read_skill_file" => format!("Đọc tài liệu kỹ năng: {}", g("file")),
         "update_brief" => "Ghi nhớ yêu cầu".into(),
         "search_history" => format!("Tìm lại trong trò chuyện{}", q(40)),
         "read_turn" => format!("Đọc lại lượt {}", g("turn")),
@@ -464,13 +472,15 @@ impl AiService {
         let (tx, _) = broadcast::channel(4096);
         let inner = Arc::new_cyclic(|w: &Weak<Inner>| {
             let attach = Attachments::new(&cfg.data_dir);
+            let library = Arc::new(crate::library::Library::new(&cfg.data_dir, cfg.home_dir.clone()));
             Inner {
                 accounts: Arc::new(match &cfg.home_dir {
                     Some(h) => Accounts::with_home(&cfg.data_dir, h.clone()),
                     None => Accounts::new(&cfg.data_dir),
                 }),
-                tools: Tools { ops: ops.clone(), shots, attach: attach.clone(), env: Arc::new(Env(w.clone())) },
+                tools: Tools { ops: ops.clone(), shots, attach: attach.clone(), library: library.clone(), env: Arc::new(Env(w.clone())) },
                 attach,
+                library,
                 cfg,
                 ops,
                 st: Mutex::new(State::default()),
@@ -776,6 +786,161 @@ impl AiService {
         self.inner.create_deck(title).await
     }
 
+    /// Rà soát chính tả Tầng 0 offline (0 token, chạy ngay cả khi máy yếu hoặc chưa đăng nhập AI).
+    pub fn review_offline(&self) -> R<(Vec<edit::spell::SlideText>, Vec<edit::spell::TextIssue>)> {
+        crate::spell::review_offline(self.inner.ops.as_ref())
+    }
+
+    /// Đọc khoá bộ slide đang mở và bảng băm hiện tại (không sửa gì) để nhận diện slide đã đổi sau lần quét trước.
+    pub fn current_deck_slides(&self) -> R<(String, Vec<edit::spell::SlideText>)> {
+        let d = self.inner.ops.deck().ok_or("Chưa mở bộ slide nào.")?;
+        let slides = crate::spell::extract_deck_texts(self.inner.ops.as_ref(), None)?;
+        Ok((d.key(), slides))
+    }
+
+    /// Nạp kết quả quét chính tả đã lưu gần nhất của bộ slide đang mở.
+    pub fn load_spell_cache(&self) -> Option<crate::spell::SpellCache> {
+        let d = self.inner.ops.deck()?;
+        crate::spell::load_spell_cache(&self.inner.cfg.data_dir, &d.key())
+    }
+
+    /// Lưu kết quả quét chính tả của bộ slide hiện tại (`<dataDir>/spell/<sha1>.json`).
+    pub fn save_spell_cache(&self, cache: &crate::spell::SpellCache) {
+        let _ = crate::spell::save_spell_cache(&self.inner.cfg.data_dir, cache);
+    }
+
+    pub fn library(&self) -> &Arc<crate::library::Library> {
+        &self.inner.library
+    }
+
+    pub fn skills_list(&self) -> Vec<crate::library::SkillInfo> {
+        self.inner.library.list()
+    }
+
+    pub fn skill_toggle(&self, id: &str, on: bool) -> R<Vec<crate::library::SkillInfo>> {
+        self.inner.library.toggle(id, on)?;
+        Ok(self.inner.library.list())
+    }
+
+    pub fn skill_read(&self, id: &str) -> R<Value> {
+        self.inner.library.read_user(id)
+    }
+
+    pub fn skill_save(&self, id: Option<&str>, name: &str, desc: &str, group: &str, guide: &str) -> R<(String, Vec<crate::library::SkillInfo>)> {
+        let saved_id = self.inner.library.save_user(id, name, desc, group, guide)?;
+        Ok((saved_id, self.inner.library.list()))
+    }
+
+    pub fn skill_remove(&self, id: &str) -> R<Vec<crate::library::SkillInfo>> {
+        self.inner.library.remove_user(id)?;
+        Ok(self.inner.library.list())
+    }
+
+    pub fn skill_import(&self, filename: &str, bytes: &[u8]) -> R<(Vec<String>, Vec<crate::library::SkillInfo>)> {
+        let names = self.inner.library.import_bytes(filename, bytes)?;
+        Ok((names, self.inner.library.list()))
+    }
+
+    /// Rà soát chính tả Tầng 1 bằng AI (hỗ trợ cả `ReviewDepth::Spell` nhanh và `ReviewDepth::DeepLogic` sâu).
+    /// Tự bỏ qua CLI/Ollama chưa đăng nhập và ưu tiên REST API nhanh nếu người dùng chưa chọn tài khoản.
+    /// Trả `(issues, tên_model_đã_chạy)`.
+    pub async fn review_ai(&self, account_id: Option<&str>, slides: Vec<edit::spell::SlideText>, depth: crate::spell::ReviewDepth, cancel: CancellationToken) -> R<(Vec<edit::spell::TextIssue>, String)> {
+        let all = self.inner.accounts.list();
+        let chosen = if let Some(id) = account_id.filter(|s| !s.is_empty()) {
+            let acc = all.iter().find(|x| x.id == id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
+            let st = self.inner.accounts.status(&acc).await;
+            if !st.logged_in {
+                return Err(format!("Tài khoản {} chưa sẵn sàng ({}).", acc.label, st.detail));
+            }
+            acc
+        } else {
+            // Ưu tiên REST API đã kết nối (tránh gọi nhầm CLI chưa đăng nhập hoặc Ollama chưa bật)
+            let mut order = all.clone();
+            order.sort_by_key(|a| match a.provider.as_str() {
+                "gemini" => 0,
+                "openai" => 1,
+                "anthropic" => 2,
+                "claude" | "codex" => 3,
+                "ollama" => 4,
+                _ => 5,
+            });
+            let mut picked = None;
+            for acc in order {
+                if acc.provider == "ollama" && acc.base_url.is_none() {
+                    continue;
+                }
+                if self.inner.accounts.status(&acc).await.logged_in {
+                    picked = Some(acc);
+                    break;
+                }
+            }
+            picked.ok_or("Chưa có tài khoản AI nào sẵn sàng.")?
+        };
+        let used_label = match chosen.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            Some(m) => format!("{} ({m})", chosen.label.trim()),
+            None => chosen.label.trim().to_string(),
+        };
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        let issues = crate::spell::review_slides_ai(
+            &chosen,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &slides,
+            depth,
+            cancel,
+        )
+        .await?;
+        Ok((issues, used_label))
+    }
+
+    /// Áp dụng các lỗi chính tả đã duyệt (bọc trong 1 `Turn` để hoàn tác 1 chạm!).
+    /// Trả `(ApplyReport, undo_turn_id)`.
+    pub fn apply_review_patches(&self, patches: &[(usize, edit::spell::TextPatch)], expected_hashes: &HashMap<usize, String>) -> R<(crate::spell::ApplyReport, String)> {
+        let i = &self.inner;
+        let deck = i.ops.deck().ok_or("Chưa mở bộ slide nào.")?;
+        let turn_id = format!("spell-{}", rid());
+        let turn = Arc::new(Mutex::new(Turn::new(&deck.root)));
+        let mut touched_files = Vec::new();
+        let rep = {
+            let mut touch = |p: &Path| {
+                turn.lock().unwrap().touch(p);
+            };
+            let r = crate::spell::apply_deck_patches(i.ops.as_ref(), patches, Some(expected_hashes), &mut touch);
+            touched_files.extend(turn.lock().unwrap().seal());
+            r?
+        };
+        if !touched_files.is_empty() {
+            let mut st = i.st.lock().unwrap();
+            st.turns.insert(turn_id.clone(), turn);
+            drop(st);
+            i.emit_changed(touched_files);
+        }
+        Ok((rep, turn_id))
+    }
+
+    /// Hoàn tác 1 lượt áp dụng từ hộp thoại Rà soát chính tả.
+    pub fn undo_review_turn(&self, turn_id: &str) -> R<()> {
+        let i = &self.inner;
+        let t = {
+            let mut st = i.st.lock().unwrap();
+            st.turns.remove(turn_id).ok_or("Không tìm thấy lượt sửa để hoàn tác.")?
+        };
+        let deck = i.ops.deck();
+        if deck.is_none_or(|d| d.root != t.lock().unwrap().root) {
+            return Err("Lượt sửa này thuộc bộ slide khác.".into());
+        }
+        let files = t.lock().unwrap().undo()?;
+        i.ops.reload();
+        i.emit_changed(files);
+        Ok(())
+    }
+
     /// Tắt: dừng lượt, huỷ đăng nhập/cài, tắt máy chủ MCP.
     pub fn dispose(&self) {
         self.stop();
@@ -845,7 +1010,9 @@ fn send(inner: &Arc<Inner>, a: SendArgs, fresh: bool) -> BoxFut<'_, R<Value>> {
             turn.lock().unwrap().seen.insert(s.file.clone(), hash(&html));
             page_text.push(format!("{head_}\n<trang-{0}>\n{html}\n</trang-{0}>", k + 1));
         }
-        let mut files: Vec<FileRef> = pg.iter().map(|&k| FileRef { id: None, name: format!("Slide {} · {}", k + 1, deck.slides[k].title), kind: "page".into() }).collect();
+        let (skill_block, skill_infos) = i.library.build_picked_block(&a.skills);
+        let mut files: Vec<FileRef> = skill_infos.iter().map(|s| FileRef { id: None, name: format!("Kỹ năng: {}", s.name), kind: "page".into() }).collect();
+        files.extend(pg.iter().map(|&k| FileRef { id: None, name: format!("Slide {} · {}", k + 1, deck.slides[k].title), kind: "page".into() }));
         files.extend(att.iter().cloned());
         let now = now_ms() as i64;
         let user = Message { id: rid(), role: "user".into(), text: Some(text.clone()), files: Some(files), at: Some(now), ..Default::default() };
@@ -872,6 +1039,7 @@ fn send(inner: &Arc<Inner>, a: SendArgs, fresh: bool) -> BoxFut<'_, R<Value>> {
         };
         let ask_text = [
             if fresh { "(Bộ slide này vừa tạo từ khuôn: 5 slide hiện có chỉ là mẫu, thay hết bằng nội dung thật và đặt lại tên bài.)".to_string() } else { where_ },
+            skill_block,
             if att.is_empty() {
                 String::new()
             } else {
@@ -1049,7 +1217,7 @@ async fn turn_task(i: &Arc<Inner>, account: Account, prior: usize, ask_text: Str
                             });
                         }
                         AgentEvent::ToolEnd { id, ok, note } => {
-                            if let Some(p) = parts.iter_mut().find(|x| x.id.as_deref() == Some(&id)) {
+                            if let Some(p) = parts.iter_mut().rev().find(|x| x.t == "tool" && x.id.as_deref() == Some(&id)) {
                                 p.ok = Some(ok);
                                 if !ok {
                                     p.note = note;
@@ -1062,6 +1230,7 @@ async fn turn_task(i: &Arc<Inner>, account: Account, prior: usize, ask_text: Str
                     push(i, &mut st, &msg_id);
                 }
             };
+            let sys_prompt = format!("{SYSTEM}{}", i.library.prompt());
             run_agent(
                 AgentRun {
                     bin: i.accounts.bin(&acc.provider),
@@ -1069,7 +1238,7 @@ async fn turn_task(i: &Arc<Inner>, account: Account, prior: usize, ask_text: Str
                     account: &acc,
                     cwd: &cwd,
                     message: &text,
-                    system: SYSTEM,
+                    system: &sys_prompt,
                     mcp_url: &srv.url,
                     token: &srv.token,
                     tools: &tools_list,
