@@ -239,14 +239,23 @@ pub fn create<M: Send + 'static>(id: window::Id, slot: Slot, current: Current, t
         Slot::Edit => format!("{origin}/__od/edit.html?w={}&h={}", size.0, size.1),
         _ => format!("{origin}/__od/stage.html{}", slot.stage_query(size.0, size.1)),
     };
-    // đoạn nối tối thiểu để nạp gói WASM do wasm-bindgen sinh; không chứa logic
-    let init = format!("import('{origin}/__od/bridge.js').then(async m => {{ await m.default(); window.__od = m; m.ready(); }})");
+    // đoạn nối tối thiểu để nạp gói WASM do wasm-bindgen sinh; đồng thời chuyển tiếp lỗi JS/WASM về log chẩn đoán
+    let init = format!(
+        "window.addEventListener('error',e=>window.ipc?.postMessage(JSON.stringify({{kind:'jserr',msg:String(e.message||e),src:String(e.filename||''),line:e.lineno||0}})));\
+         window.addEventListener('unhandledrejection',e=>window.ipc?.postMessage(JSON.stringify({{kind:'jserr',msg:'rej: '+String(e.reason)}})));\
+         import('{origin}/__od/bridge.js').then(async m => {{ await m.default(); window.__od = m; m.ready(); }}).catch(e=>window.ipc?.postMessage(JSON.stringify({{kind:'jserr',msg:'wasm: '+String(e)}})));"
+    );
+    crate::diag::log("WEB", &format!("create start slot={slot:?} win={id:?} rect=({:.0},{:.0},{:.0},{:.0}) vis={visible} url={url}", r.x, r.y, r.w, r.h));
     window::run(id, move |w| {
         let bg = match slot { Slot::Preview => (0xec, 0xee, 0xf1, 255), Slot::Audience => (0, 0, 0, 255), Slot::Edit => (0xec, 0xee, 0xf1, 255), _ => (0x1b, 0x1b, 0x1b, 255) };
         let build = |b: WebViewBuilder<'_>| {
             b.with_custom_protocol("deck".into(), move |_id, req| {
                 let range = req.headers().get("range").and_then(|v| v.to_str().ok());
-                serve(&current, req.uri().path(), req.uri().query(), range)
+                let resp = serve(&current, req.uri().path(), req.uri().query(), range);
+                if resp.status().as_u16() >= 400 {
+                    crate::diag::log("HTTP", &format!("{} {} -> {}", slot_name(slot), req.uri().path(), resp.status().as_u16()));
+                }
+                resp
             })
                 .with_initialization_script(&init)
                 .with_ipc_handler(move |req| { let _ = tx.send((slot, req.body().clone())); })
@@ -267,8 +276,14 @@ pub fn create<M: Send + 'static>(id: window::Id, slot: Slot, current: Current, t
         #[cfg(not(target_os = "windows"))]
         let v = build(WebViewBuilder::new());
         match v {
-            Ok(v) => VIEWS.with(|m| { m.borrow_mut().insert(slot, v); }),
-            Err(e) => eprintln!("Không tạo được webview: {e}"),
+            Ok(v) => {
+                crate::diag::log("WEB", &format!("create ok slot={slot:?} win={id:?}"));
+                VIEWS.with(|m| { m.borrow_mut().insert(slot, v); });
+            }
+            Err(e) => {
+                crate::diag::log("ERR", &format!("Không tạo được webview {slot:?}: {e}"));
+                eprintln!("Không tạo được webview: {e}");
+            }
         }
         done
     })
@@ -303,14 +318,20 @@ pub fn call(name: &str, args: &[serde_json::Value]) -> String {
 /// Gỡ webview TRƯỚC khi đóng cửa sổ chứa nó (gọi trên luồng chính, trong update).
 /// Nếu cửa sổ cha bị huỷ trước, GTK huỷ cửa sổ con sau đó sẽ gặp lỗi X11 BadWindow và dừng app.
 pub fn drop_slot(slot: Slot) {
+    crate::diag::log("WEB", &format!("drop_slot {slot:?}"));
     VIEWS.with(|m| { m.borrow_mut().remove(&slot); });
     flush();
 }
 
 /// Gỡ mọi webview (trước khi thoát app).
 pub fn drop_all() {
+    crate::diag::log("WEB", "drop_all");
     VIEWS.with(|m| m.borrow_mut().clear());
     flush();
+}
+
+fn slot_name(s: Slot) -> &'static str {
+    match s { Slot::Preview => "Preview", Slot::Cur => "Cur", Slot::Next => "Next", Slot::Audience => "Audience", Slot::Edit => "Edit" }
 }
 
 /// Cho GTK xử lý hết việc đang chờ và đồng bộ với X server.

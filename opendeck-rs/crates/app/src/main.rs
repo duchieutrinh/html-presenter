@@ -5,6 +5,7 @@
 mod aictl;
 mod app;
 mod collabctl;
+mod diag;
 mod i18nctl;
 mod jobs;
 mod layout;
@@ -35,13 +36,9 @@ fn title(a: &App, id: iced::window::Id) -> String {
 }
 
 fn main() -> iced::Result {
-    // Trên Windows, wgpu (DX12) dễ xung đột DirectComposition/WS_CHILD với WebView2 con,
-    // gây kẹt khung hình cũ, vùng đen chữ L và cắt popup trên màn người trình bày.
-    // Mặc định dùng tiny-skia (softbuffer) ổn định; vẫn ghi đè được qua biến môi trường ICED_BACKEND=wgpu.
-    #[cfg(target_os = "windows")]
-    if std::env::var_os("ICED_BACKEND").is_none() {
-        std::env::set_var("ICED_BACKEND", "tiny-skia");
-    }
+    // Khởi tạo log sớm (cũng sẽ gọi lại an toàn qua OnceLock trong App::boot theo OPENDECK_HOME).
+    // Đã gỡ mặc định ICED_BACKEND=tiny-skia: iced_tiny_skia 0.14.1 rơi clip_mask=None khi vẽ shadow
+    // trên softbuffer, làm hộp soạn thảo Trang chủ hoá đen & modal Cài đặt bị chồng viền bóng.
     let mut d = iced::daemon(App::boot, App::update, ui::view).default_font(ui::style::UI);
     for f in ui::style::FONTS { d = d.font(f); }
     d.title(title)

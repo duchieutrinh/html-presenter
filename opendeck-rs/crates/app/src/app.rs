@@ -215,6 +215,7 @@ pub enum Msg {
     Menu(Option<Menu>),
     SetTheme(crate::ui::style::ThemeId),
     SettingsOpen(bool),
+    OpenLog,
     SetRailSide(bool),
     SetRailWidth(f32),
     PickTemplateKit(Option<String>),
@@ -374,6 +375,18 @@ impl App {
             gtk::init().expect("Không khởi động được GTK");
         }
         let dirs = Dirs::detect();
+        let log_file = crate::diag::init(&dirs.data);
+        crate::diag::log("BOOT", &format!(
+            "os={} arch={} data={} ICED_BACKEND={:?} WGPU_BACKEND={:?} ICED_PRESENT_MODE={:?} monitors={:?}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            dirs.data.display(),
+            std::env::var("ICED_BACKEND").ok(),
+            std::env::var("WGPU_BACKEND").ok(),
+            std::env::var("ICED_PRESENT_MODE").ok(),
+            monitors::list(),
+        ));
+        let _ = log_file;
         web::set_cache_dir(dirs.cache.join("webview2"));
         let bin_dir = dirs.data.join("bin");
         let (ai_data, ai_decks) = (dirs.data.clone(), dirs.decks.clone());
@@ -438,7 +451,10 @@ impl App {
     }
 
     fn save_prefs(&self) {
-        if let Err(e) = self.prefs.save(&self.dirs.data.join("prefs.json")) { eprintln!("Không lưu được thiết lập: {e}") }
+        if let Err(e) = self.prefs.save(&self.dirs.data.join("prefs.json")) {
+            crate::diag::log("ERR", &format!("prefs.save: {e}"));
+            eprintln!("Không lưu được thiết lập: {e}");
+        }
     }
 
     pub fn toast(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), Instant::now())) }
@@ -543,10 +559,29 @@ impl App {
                 }
             }
             if bounds.is_none() && visible.is_none() && js.is_empty() { continue }
+            if bounds.is_some() || visible.is_some() || !js.is_empty() {
+                let js_head: Vec<&str> = js.iter().map(|s| s.split('(').next().unwrap_or(s.as_str())).collect();
+                crate::diag::log("WEB", &format!(
+                    "sync slot={slot:?} win={win:?} bounds={:?} vis={visible:?} js={js_head:?}",
+                    bounds.map(|b| (b.x.round() as i32, b.y.round() as i32, b.w.round() as i32, b.h.round() as i32))
+                ));
+            }
             t.push(web::with(win, slot, Msg::Ignore, move |v| {
-                if let Some(r) = bounds { let _ = v.set_bounds(web::rect(r)); }
-                if let Some(b) = visible { let _ = v.set_visible(b); }
-                for s in js { let _ = v.evaluate_script(&s); }
+                if let Some(r) = bounds {
+                    if let Err(e) = v.set_bounds(web::rect(r)) {
+                        crate::diag::log("ERR", &format!("set_bounds slot={slot:?}: {e}"));
+                    }
+                }
+                if let Some(b) = visible {
+                    if let Err(e) = v.set_visible(b) {
+                        crate::diag::log("ERR", &format!("set_visible slot={slot:?} b={b}: {e}"));
+                    }
+                }
+                for s in js {
+                    if let Err(e) = v.evaluate_script(&s) {
+                        crate::diag::log("ERR", &format!("eval slot={slot:?}: {e}"));
+                    }
+                }
             }));
         }
         Task::batch(t)
@@ -582,7 +617,8 @@ impl App {
                 self.ed.notes_file = None;
                 if let Some(srv) = &self.remote.server { srv.set_deck(Some(remotectl::remote_deck(&d))) }
                 self.deck = Some(d);
-                self.deck_path = Some(p);
+                self.deck_path = Some(p.clone());
+                crate::diag::log("DECK", &format!("open ok path={} title={:?} slides={}", p.display(), self.deck.as_ref().map(|x| x.title.as_str()).unwrap_or(""), self.deck.as_ref().map(|x| x.slides.len()).unwrap_or(0)));
                 self.idx = 0;
                 self.multi_slides.clear();
                 self.select_anchor = None;
@@ -630,6 +666,7 @@ impl App {
         match e {
             jobs::Event::Thumb(g, i, b) if g == self.thumb_gen => { if let Some(t) = self.thumbs.get_mut(i) { *t = Some(image::Handle::from_bytes(b)) } }
             jobs::Event::ThumbError(g, e) if g == self.thumb_gen => {
+                crate::diag::log("ERR", &format!("thumb: {e}"));
                 eprintln!("Ảnh thu nhỏ: {e}");
                 if !self.thumb_error_shown { self.thumb_error_shown = true; self.toast(format!("Không làm được ảnh thu nhỏ: {e}")) }
             }
@@ -1039,6 +1076,7 @@ impl App {
         };
         let single = target.is_none();
         let size = if single && self.selftest.is_none() { Size::new(1024.0, 576.0) } else { Size::new(1280.0, 720.0) };
+        crate::diag::log("SHOW", &format!("start from={from} total={total} single={single} size=({:.0},{:.0}) monitors={}", size.width, size.height, ms.len()));
         let (id, open) = window::open(window::Settings {
             size,
             position,
@@ -1181,10 +1219,19 @@ impl App {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(s) else { return Task::none() };
         if slot == Slot::Edit { return self.edit_msg(&v) }
         match v["kind"].as_str() {
+            Some("jserr") => {
+                crate::diag::log("JSERR", &format!("slot={slot:?} msg={} src={} line={}", v["msg"].as_str().unwrap_or(""), v["src"].as_str().unwrap_or(""), v["line"].as_u64().unwrap_or(0)));
+                Task::none()
+            }
             Some("stage-ready") => {
+                crate::diag::log("WEB", &format!("stage-ready slot={slot:?}"));
                 let st = self.views.entry(slot).or_default();
                 *st = ViewSt { ready: true, rect: st.rect, visible: st.visible, ..Default::default() };
                 self.sync()
+            }
+            Some("shown") => {
+                crate::diag::log("WEB", &format!("shown slot={slot:?} file={} ms={}", v["file"].as_str().unwrap_or(""), v["ms"].as_f64().unwrap_or(0.0)));
+                Task::none()
             }
             Some("key") => self.key(v["key"].as_str().unwrap_or(""), v["mods"].as_bool().unwrap_or(false)),
             Some("steps") if slot == Slot::Audience => self.show_cmd(Cmd::StepTotal(v["n"].as_u64().unwrap_or(0) as u32)),
@@ -1233,14 +1280,24 @@ impl App {
 
     pub fn update(&mut self, m: Msg) -> Task<Msg> {
         match m {
-            Msg::MainOpened => { self.main_ready = true; self.sync() }
+            Msg::MainOpened => {
+                crate::diag::log("WIN", &format!("MainOpened id={:?} size=({:.0},{:.0}) scale={:?}", self.main, self.size.width, self.size.height, self.scales.get(&self.main)));
+                self.main_ready = true;
+                self.sync()
+            }
             Msg::Scale(id, k, size) => {
+                crate::diag::log("WIN", &format!("Scale id={id:?} k={k} size=({:.0},{:.0})", size.width, size.height));
                 self.scales.insert(id, k);
                 if id == self.main { self.size = size } else if let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) { s.audience_size = size }
                 self.sync()
             }
-            Msg::Resized(id, size) if id == self.main => { self.size = size; self.sync() }
+            Msg::Resized(id, size) if id == self.main => {
+                crate::diag::log("WIN", &format!("Resized main size=({:.0},{:.0})", size.width, size.height));
+                self.size = size;
+                self.sync()
+            }
             Msg::Resized(id, size) => {
+                crate::diag::log("WIN", &format!("Resized other id={id:?} size=({:.0},{:.0})", size.width, size.height));
                 if let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) { s.audience_size = size; }
                 self.sync()
             }
@@ -1248,6 +1305,7 @@ impl App {
                 let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) else { return Task::none() };
                 s.audience_ready = true;
                 let single = monitors::list().len() < 2;
+                crate::diag::log("WIN", &format!("AudienceOpened id={id:?} single={single} size=({:.0},{:.0})", s.audience_size.width, s.audience_size.height));
                 // Chỉ ép Fullscreen khi có màn phụ thật (tránh đè đen lên màn diễn giả & race bounds trên Windows 1 màn hình)
                 if self.selftest.is_some() || single {
                     Task::batch([window::gain_focus(id), self.sync()])
@@ -1281,6 +1339,7 @@ impl App {
             Msg::Page(p) => {
                 if p == Page::Deck && self.deck.is_none() { return Task::none() }
                 if self.page == Page::Edit { self.save_notes() }
+                crate::diag::log("PAGE", &format!("{:?} -> {p:?}", self.page));
                 self.page = p; self.menu = None; self.confirm_remove = None;
                 if p == Page::Vault {
                     self.vault.open = false;
@@ -1301,9 +1360,20 @@ impl App {
                 self.sync()
             }
             Msg::SettingsOpen(on) => {
+                crate::diag::log("UI", &format!("settings_open={on}"));
                 self.menu = None;
                 self.settings_open = on;
                 self.sync()
+            }
+            Msg::OpenLog => {
+                if let Some(p) = crate::diag::log_path() {
+                    if let Err(e) = open::that_detached(&p) {
+                        self.toast(format!("Không mở được log: {e}"));
+                    } else {
+                        self.toast(format!("Đã mở log: {}", p.display()));
+                    }
+                }
+                Task::none()
             }
             Msg::SetRailSide(right) => {
                 self.rail_right = right;
@@ -1466,6 +1536,7 @@ impl App {
             Msg::Show(c) => self.show_cmd(c),
             Msg::PPop(p) => {
                 self.ppop = if self.ppop == p { None } else { p };
+                crate::diag::log("UI", &format!("ppop={:?}", self.ppop));
                 let start = if self.ppop == Some(PPop::Remote) { self.remote_start() } else { Task::none() };
                 Task::batch([start, self.sync()])
             }

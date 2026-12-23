@@ -272,6 +272,7 @@ pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
                 text("Mẹo: bạn cũng có thể kéo trực tiếp cạnh thanh rail để co dãn tự do.").size(11.5).color(p.muted2),
             ].spacing(6),
             row![
+                button(text("Mở log").size(12.5)).padding([7, 12]).style(outline).on_press(Msg::OpenLog),
                 Space::new().width(Length::Fill),
                 button(text("Tài khoản AI…").size(13)).padding([7, 14]).style(outline).on_press(Msg::Ac(crate::app::Ac::Open)),
                 button(text("Đóng").size(13).font(SEMI)).padding([7, 16]).style(ink_pill).on_press(Msg::SettingsOpen(false)),
