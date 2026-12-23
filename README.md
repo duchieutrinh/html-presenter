@@ -2,7 +2,7 @@
 
 > **Nhánh `rust-rewrite` — OpenDeck bản Rust (`opendeck-rs/`):** Hướng dẫn dựng, cấu trúc 11 crates, log chẩn đoán và bảng phím tắt mới nhất nằm tại [`opendeck-rs/README.md`](opendeck-rs/README.md). Nhật ký thay đổi đầy đủ từ v1.0.0 đến v2.0.0-rust (PR #1–#12) nằm tại [`CHANGELOG.md`](CHANGELOG.md).
 
-App trình chiếu slide HTML trên Mac, có **màn người trình bày** giống PowerPoint:
+App trình chiếu slide HTML trên Đa hệ điều hành (Windows, Mac, Linux), có **màn người trình bày** giống PowerPoint:
 - **Màn chiếu** (máy chiếu/TV): chỉ hiện slide, toàn màn hình, ẩn con trỏ.
 - **Màn laptop**: slide hiện tại, slide tiếp theo, ghi chú, đồng hồ bấm giờ, giờ hiện tại, dải ảnh nhỏ của mọi slide.
 
