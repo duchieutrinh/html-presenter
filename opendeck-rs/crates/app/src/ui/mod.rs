@@ -1,8 +1,10 @@
 //! Giao diện Iced, chia theo màn như bản Electron.
 
 pub mod ai;
+pub mod collab;
 pub mod connect;
 pub mod guide;
+pub mod i18n;
 pub mod deckview;
 pub mod diff_review;
 pub mod editview;
@@ -13,6 +15,7 @@ pub mod shell;
 pub mod skills;
 pub mod start;
 pub mod style;
+pub mod vault;
 
 use crate::app::{App, Msg, Page};
 use iced::widget::{column, container, row, stack};
@@ -25,11 +28,14 @@ pub fn view(a: &App, id: window::Id) -> Element<'_, Msg> {
     let page: Element<Msg> = match a.page {
         Page::Deck if a.deck.is_some() => deckview::view(a),
         Page::Edit if a.deck.is_some() => editview::view(a),
+        Page::Vault => vault::page_view(a),
         _ => start::view(a),
     };
-    // màn sửa không có thanh biểu tượng bên trái (editor.html)
+    // màn sửa không có thanh biểu tượng rail (editor.html)
     let base = if a.page == Page::Edit && a.deck.is_some() {
         column![shell::header(a), container(page).width(Length::Fill).height(Length::Fill)]
+    } else if a.rail_right {
+        column![shell::header(a), row![container(page).width(Length::Fill).height(Length::Fill), shell::rail(a)]]
     } else {
         column![shell::header(a), row![shell::rail(a), container(page).width(Length::Fill).height(Length::Fill)]]
     };
@@ -40,6 +46,13 @@ pub fn view(a: &App, id: window::Id) -> Element<'_, Msg> {
     if let Some(c) = connect::layer(a) { st = st.push(c); }
     if let Some(s) = diff_review::layer(a) { st = st.push(s); }
     if let Some(k) = skills::layer(a) { st = st.push(k); }
+    if a.page != Page::Vault {
+        if let Some(v) = vault::layer(a) { st = st.push(v); }
+    }
+    if let Some(st_el) = shell::settings_layer(a) { st = st.push(st_el); }
+    if let Some(cb) = collab::layer(a) { st = st.push(cb); }
+    if let Some(il) = i18n::layer(a) { st = st.push(il); }
+    if let Some(ac) = ai::confirm_layer(a) { st = st.push(ac); }
     if let Some(g) = guide::layer(a) { st = st.push(g); }
     if let Some(t) = shell::toast_layer(a) { st = st.push(t); }
     resize_edges(st.into())

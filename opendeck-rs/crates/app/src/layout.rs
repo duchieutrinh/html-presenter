@@ -12,8 +12,11 @@ impl R {
 
 /// Thanh trên của cửa sổ chính (header.css)
 pub const HEADER: f32 = 36.0;
-/// Rail biểu tượng bên trái (--rail)
+/// Rail biểu tượng mặc định (--rail), có thể kéo co dãn và chuyển Trái/Phải.
 pub const RAIL: f32 = 56.0;
+pub const RAIL_MIN: f32 = 56.0;
+pub const RAIL_MAX: f32 = 220.0;
+pub const RAIL_LABEL_THRESHOLD: f32 = 110.0;
 /// Tỉ lệ mặc định các khối panel (có thể kéo thả tự do để thay đổi và lưu vào `prefs.json`).
 pub const DEFAULT_NOTES_RATIO: f32 = 0.19;
 pub const MIN_NOTES_RATIO: f32 = 0.10;
@@ -45,9 +48,17 @@ pub fn side(win_w: f32, ratio: f32) -> f32 {
 }
 
 /// Vùng slide xem trước ở màn bộ slide (webview phủ cả vùng, sân khấu tự chừa lề 28px).
+#[cfg(test)]
 pub fn deck_preview(win_w: f32, win_h: f32, side_shown: bool, left_w: f32, notes: f32) -> R {
-    let x = RAIL + if side_shown { left_w } else { 0.0 };
-    R { x, y: HEADER, w: (win_w - x).max(1.0), h: (win_h - HEADER - notes).max(1.0) }
+    deck_preview_at(win_w, win_h, side_shown, left_w, notes, RAIL, false)
+}
+
+/// Như `deck_preview` nhưng tôn trọng độ rộng và vị trí Trái/Phải của thanh rail.
+pub fn deck_preview_at(win_w: f32, win_h: f32, side_shown: bool, left_w: f32, notes: f32, rail_w: f32, rail_right: bool) -> R {
+    let side_w = if side_shown { left_w } else { 0.0 };
+    let x = if rail_right { side_w } else { rail_w + side_w };
+    let w = (win_w - side_w - rail_w).max(1.0);
+    R { x, y: HEADER, w, h: (win_h - HEADER - notes).max(1.0) }
 }
 
 // ── màn sửa slide (editor.css) ──

@@ -37,6 +37,12 @@ pub enum Ac {
     /// gọi xong: đọc lại danh sách (id = tài khoản để báo lỗi; connected = vừa nối được)
     Done(String, bool, Result<Value, String>),
     Accounts(Value),
+    // GĐ 2a: Hybrid Smart Routing & Đồng hồ token
+    AutoRoute(bool),
+    SlotStrong(String),
+    SlotFast(String),
+    LowSpec(bool),
+    ConfirmThreshold(String),
 }
 
 #[derive(Default)]
@@ -267,6 +273,37 @@ impl App {
                 let want = Some(self.ai.account.clone()).filter(|s| !s.is_empty()).or_else(|| self.prefs.ai_account());
                 self.ai.set_accounts(list, want);
                 self.ac_models()
+            }
+            Ac::AutoRoute(on) => {
+                self.prefs.set_ai_auto_route(on);
+                self.save_prefs();
+                Task::none()
+            }
+            Ac::SlotStrong(v) => {
+                self.prefs.set_ai_slot_strong((!v.is_empty()).then_some(v.as_str()));
+                self.save_prefs();
+                Task::none()
+            }
+            Ac::SlotFast(v) => {
+                self.prefs.set_ai_slot_fast((!v.is_empty()).then_some(v.as_str()));
+                self.save_prefs();
+                Task::none()
+            }
+            Ac::LowSpec(on) => {
+                self.prefs.set_low_spec_mode(on);
+                self.save_prefs();
+                Task::none()
+            }
+            Ac::ConfirmThreshold(raw) => {
+                let digits: String = raw.chars().filter(|ch| ch.is_ascii_digit()).take(6).collect();
+                self.ai.threshold_in = digits.clone();
+                if let Ok(v) = digits.parse::<usize>() {
+                    if v >= ai::router::MIN_CONFIRM_THRESHOLD {
+                        self.prefs.set_ai_confirm_threshold(v);
+                        self.save_prefs();
+                    }
+                }
+                Task::none()
             }
         }
     }

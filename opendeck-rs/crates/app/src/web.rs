@@ -71,6 +71,25 @@ pub fn deck_origin() -> &'static str {
 
 /// Trình sửa của bộ slide đang mở (crate `edit`); `?hpedit` phục vụ trang có đánh số phần tử.
 pub static EDITOR: std::sync::Mutex<Option<edit::Editor>> = std::sync::Mutex::new(None);
+/// Bộ nhớ đệm bản dịch đang kích hoạt trong RAM để không đọc đĩa/parse JSON mỗi khung hình.
+static ACTIVE_TRANS: RwLock<Option<(String, Arc<edit::i18n::DeckTranslation>)>> = RwLock::new(None);
+
+pub fn set_active_translation(tr: Option<edit::i18n::DeckTranslation>) {
+    if let Ok(mut g) = ACTIVE_TRANS.write() {
+        *g = tr.map(|t| (t.lang.clone(), Arc::new(t)));
+    }
+}
+
+pub fn set_active_lang(lang: Option<String>) {
+    if lang.is_none() {
+        set_active_translation(None);
+    }
+}
+
+#[allow(dead_code)]
+pub fn active_lang() -> Option<String> {
+    ACTIVE_TRANS.read().ok().and_then(|g| g.as_ref().map(|(l, _)| l.clone()))
+}
 
 /// Bộ slide đang mở: giao thức deck:// đọc từ đây (đổi bộ slide không cần tạo lại webview).
 pub type Current = Arc<RwLock<Option<Arc<Deck>>>>;
@@ -148,8 +167,22 @@ fn serve(current: &Current, path: &str, query: Option<&str>, range: Option<&str>
         }
     }
     match resolve(&deck.root, path).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b))) {
-        Some((f, body)) => {
+        Some((f, mut body)) => {
             let ctype = mime(&f);
+            // Vá tạm bản dịch i18n từ cache RAM khi xem/trình chiếu (0 I/O đĩa, không chạm file gốc).
+            if ctype.starts_with("text/html") {
+                if let Some(tr) = ACTIVE_TRANS.read().ok().and_then(|g| g.as_ref().map(|(_, t)| t.clone())) {
+                    let rel = percent_decode(path.trim_start_matches('/'));
+                    if let Some(slide_tr) = tr.slides.get(&rel) {
+                        if let Ok(html_src) = String::from_utf8(body.clone()) {
+                            let (patched, applied, _) = edit::i18n::apply_translation_to_html(&html_src, &rel, None, slide_tr);
+                            if applied > 0 {
+                                body = patched.into_bytes();
+                            }
+                        }
+                    }
+                }
+            }
             let total = body.len();
             if let Some(r) = range {
                 return match parse_byte_range(r, total) {
@@ -206,14 +239,23 @@ pub fn create<M: Send + 'static>(id: window::Id, slot: Slot, current: Current, t
         Slot::Edit => format!("{origin}/__od/edit.html?w={}&h={}", size.0, size.1),
         _ => format!("{origin}/__od/stage.html{}", slot.stage_query(size.0, size.1)),
     };
-    // đoạn nối tối thiểu để nạp gói WASM do wasm-bindgen sinh; không chứa logic
-    let init = format!("import('{origin}/__od/bridge.js').then(async m => {{ await m.default(); window.__od = m; m.ready(); }})");
+    // đoạn nối tối thiểu để nạp gói WASM do wasm-bindgen sinh; đồng thời chuyển tiếp lỗi JS/WASM về log chẩn đoán
+    let init = format!(
+        "window.addEventListener('error',e=>window.ipc?.postMessage(JSON.stringify({{kind:'jserr',msg:String(e.message||e),src:String(e.filename||''),line:e.lineno||0}})));\
+         window.addEventListener('unhandledrejection',e=>window.ipc?.postMessage(JSON.stringify({{kind:'jserr',msg:'rej: '+String(e.reason)}})));\
+         import('{origin}/__od/bridge.js').then(async m => {{ await m.default(); window.__od = m; m.ready(); }}).catch(e=>window.ipc?.postMessage(JSON.stringify({{kind:'jserr',msg:'wasm: '+String(e)}})));"
+    );
+    crate::diag::log("WEB", &format!("create start slot={slot:?} win={id:?} rect=({:.0},{:.0},{:.0},{:.0}) vis={visible} url={url}", r.x, r.y, r.w, r.h));
     window::run(id, move |w| {
         let bg = match slot { Slot::Preview => (0xec, 0xee, 0xf1, 255), Slot::Audience => (0, 0, 0, 255), Slot::Edit => (0xec, 0xee, 0xf1, 255), _ => (0x1b, 0x1b, 0x1b, 255) };
         let build = |b: WebViewBuilder<'_>| {
             b.with_custom_protocol("deck".into(), move |_id, req| {
                 let range = req.headers().get("range").and_then(|v| v.to_str().ok());
-                serve(&current, req.uri().path(), req.uri().query(), range)
+                let resp = serve(&current, req.uri().path(), req.uri().query(), range);
+                if resp.status().as_u16() >= 400 {
+                    crate::diag::log("HTTP", &format!("{} {} -> {}", slot_name(slot), req.uri().path(), resp.status().as_u16()));
+                }
+                resp
             })
                 .with_initialization_script(&init)
                 .with_ipc_handler(move |req| { let _ = tx.send((slot, req.body().clone())); })
@@ -234,8 +276,14 @@ pub fn create<M: Send + 'static>(id: window::Id, slot: Slot, current: Current, t
         #[cfg(not(target_os = "windows"))]
         let v = build(WebViewBuilder::new());
         match v {
-            Ok(v) => VIEWS.with(|m| { m.borrow_mut().insert(slot, v); }),
-            Err(e) => eprintln!("Không tạo được webview: {e}"),
+            Ok(v) => {
+                crate::diag::log("WEB", &format!("create ok slot={slot:?} win={id:?}"));
+                VIEWS.with(|m| { m.borrow_mut().insert(slot, v); });
+            }
+            Err(e) => {
+                crate::diag::log("ERR", &format!("Không tạo được webview {slot:?}: {e}"));
+                eprintln!("Không tạo được webview: {e}");
+            }
         }
         done
     })
@@ -270,14 +318,20 @@ pub fn call(name: &str, args: &[serde_json::Value]) -> String {
 /// Gỡ webview TRƯỚC khi đóng cửa sổ chứa nó (gọi trên luồng chính, trong update).
 /// Nếu cửa sổ cha bị huỷ trước, GTK huỷ cửa sổ con sau đó sẽ gặp lỗi X11 BadWindow và dừng app.
 pub fn drop_slot(slot: Slot) {
+    crate::diag::log("WEB", &format!("drop_slot {slot:?}"));
     VIEWS.with(|m| { m.borrow_mut().remove(&slot); });
     flush();
 }
 
 /// Gỡ mọi webview (trước khi thoát app).
 pub fn drop_all() {
+    crate::diag::log("WEB", "drop_all");
     VIEWS.with(|m| m.borrow_mut().clear());
     flush();
+}
+
+fn slot_name(s: Slot) -> &'static str {
+    match s { Slot::Preview => "Preview", Slot::Cur => "Cur", Slot::Next => "Next", Slot::Audience => "Audience", Slot::Edit => "Edit" }
 }
 
 /// Cho GTK xử lý hết việc đang chờ và đồng bộ với X server.

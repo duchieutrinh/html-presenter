@@ -146,6 +146,49 @@ impl Prefs {
     /// Giao diện màu (5 theme Sáng/Tối: paper, ocean, emerald, midnight, sunset).
     pub fn ui_theme(&self) -> String { self.raw.get("uiTheme").and_then(Value::as_str).unwrap_or("paper").to_string() }
     pub fn set_ui_theme(&mut self, id: &str) { self.raw.insert("uiTheme".into(), json!(id)); }
+    /// Kích thước & vị trí thanh điều hướng (Rail): kéo co dãn 56–220px, đặt bên trái hoặc bên phải.
+    pub fn rail_width(&self) -> f32 {
+        self.raw.get("railWidth").and_then(Value::as_f64).map(|v| v as f32).unwrap_or(crate::layout::RAIL).clamp(crate::layout::RAIL_MIN, crate::layout::RAIL_MAX)
+    }
+    pub fn set_rail_width(&mut self, w: f32) {
+        self.raw.insert("railWidth".into(), json!(w.clamp(crate::layout::RAIL_MIN, crate::layout::RAIL_MAX)));
+    }
+    pub fn rail_right(&self) -> bool {
+        self.raw.get("railSide").and_then(Value::as_str) == Some("right")
+    }
+    pub fn set_rail_right(&mut self, right: bool) {
+        self.raw.insert("railSide".into(), json!(if right { "right" } else { "left" }));
+    }
+    /// Hybrid Smart Routing (GĐ 2a): 2 slot thủ công + tự định tuyến + chế độ máy yếu + ngưỡng xác nhận token.
+    pub fn ai_slot_strong(&self) -> Option<String> { self.raw.get("aiSlotStrong").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
+    pub fn set_ai_slot_strong(&mut self, v: Option<&str>) {
+        match v.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => { self.raw.insert("aiSlotStrong".into(), json!(s)); }
+            None => { self.raw.remove("aiSlotStrong"); }
+        }
+    }
+    pub fn ai_slot_fast(&self) -> Option<String> { self.raw.get("aiSlotFast").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
+    pub fn set_ai_slot_fast(&mut self, v: Option<&str>) {
+        match v.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => { self.raw.insert("aiSlotFast".into(), json!(s)); }
+            None => { self.raw.remove("aiSlotFast"); }
+        }
+    }
+    pub fn ai_auto_route(&self) -> bool { self.raw.get("aiAutoRoute").and_then(Value::as_bool).unwrap_or(true) }
+    pub fn set_ai_auto_route(&mut self, on: bool) { self.raw.insert("aiAutoRoute".into(), json!(on)); }
+    pub fn low_spec_mode(&self) -> bool { self.raw.get("lowSpecMode").and_then(Value::as_bool).unwrap_or(false) }
+    pub fn set_low_spec_mode(&mut self, on: bool) { self.raw.insert("lowSpecMode".into(), json!(on)); }
+    pub fn ai_confirm_threshold(&self) -> usize {
+        self.raw
+            .get("aiConfirmThreshold")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+            .unwrap_or(ai::router::DEFAULT_CONFIRM_THRESHOLD)
+            .clamp(ai::router::MIN_CONFIRM_THRESHOLD, ai::router::MAX_CONFIRM_THRESHOLD)
+    }
+    pub fn set_ai_confirm_threshold(&mut self, v: usize) {
+        self.raw.insert("aiConfirmThreshold".into(), json!(v.clamp(ai::router::MIN_CONFIRM_THRESHOLD, ai::router::MAX_CONFIRM_THRESHOLD)));
+    }
     /// Máy chủ phòng: địa chỉ, token quản trị, phòng đang dùng.
     pub fn relay_url(&self) -> String { self.raw.get("relayUrl").and_then(Value::as_str).unwrap_or("").to_string() }
     pub fn relay_token(&self) -> String { self.raw.get("relayToken").and_then(Value::as_str).unwrap_or("").to_string() }

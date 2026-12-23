@@ -161,7 +161,16 @@ async fn cmd_whitelist() {
     assert!(a.qa_list[0].answered && !a.qa_list[0].spotlight);
     a.apply_cmd("qaDelete", &json!(q.id));
     assert!(a.qa_list.is_empty());
+    let q1 = a.submit_question("A", "Nhóm 1");
+    let q2 = a.submit_question("B", "Nhóm 2");
+    a.qa_spotlight(&q1.id);
+    assert!(a.apply_cmd("qaAnswerBatch", &json!([q1.id, q2.id])));
+    assert!(a.qa_list.iter().all(|x| x.answered && !x.spotlight));
     assert!(!a.apply_cmd("next", &Value::Null));
+    }
+    for ok_cmd in ["copilotRun", "copilotCancel", "copilotClear", "clearInk"] {
+        let (s, j) = t.post(&path, json!({ "type": ok_cmd }), "1.1.1.1").await;
+        assert_eq!((s, j), (200, json!({ "ok": true })), "{ok_cmd}");
     }
     t.srv.stop().await;
 }
@@ -210,6 +219,64 @@ async fn questions_reactions_and_cap() {
 }
 
 #[tokio::test]
+async fn empty_deck_id_fallback_and_backstage_qa_slide() {
+    let mut t = setup().await;
+    let k = t.code();
+    let tok = t.tok();
+    // Mô phỏng caller truyền RemoteDeck.id rỗng: vẫn phải phát id="deck" và phục vụ slide 200 OK (không 403)
+    t.srv.set_deck(Some(RemoteDeck {
+        id: String::new(),
+        title: "Không ID".into(),
+        size: (1920, 1080),
+        root: t._dir.path().to_path_buf(),
+        slides: vec![
+            RemoteSlide { file: "slides/01.html".into(), title: "S1".into(), notes: String::new() },
+            RemoteSlide { file: "slides/02.html".into(), title: "S2".into(), notes: String::new() },
+            RemoteSlide { file: "slides/03.html".into(), title: "S3".into(), notes: String::new() },
+        ],
+    }));
+    t.srv.broadcast(&Snapshot { index: 1, max_reached: 1, showing: true, ..Default::default() });
+    let (_, raw_aud) = t.get(&format!("/watch/state?k={k}")).await;
+    let aud: Value = serde_json::from_str(&raw_aud).unwrap();
+    let did = aud["deck"]["id"].as_str().unwrap();
+    assert!(!did.is_empty());
+    let (code, body) = t.get(&format!("/watch/{k}/deck/{did}/slides/01.html")).await;
+    assert_eq!(code, 200, "unexpected body: {body}");
+
+    // Gửi câu hỏi kèm slide = 99 khi max_reached = 1 (slide 2) → phải ép xuống tối đa slide 2
+    let (s, _) = t.post(&format!("/watch/qa?k={k}"), json!({ "author": "Minh", "text": "Số liệu này ở đâu?", "slide": 99 }), "10.0.0.5").await;
+    assert_eq!(s, 200);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let qid = match t.next_event() {
+        Some(RemoteEvent::Question(q)) => {
+            assert_eq!(q.slide, Some(2));
+            q.id
+        }
+        e => panic!("{e:?}"),
+    };
+    // Chiếu lên màn: khán giả KHÔNG được thấy trường slide, diễn giả PHẢI thấy slide = 2
+    t.audience.lock().unwrap().qa_spotlight(&qid);
+    t.srv.broadcast(&Snapshot {
+        index: 1,
+        max_reached: 1,
+        showing: true,
+        copilot: Some(json!({ "running": false, "result": { "clusters": [{ "topic": "Số liệu" }] } })),
+        ..Default::default()
+    });
+    let (_, raw_aud2) = t.get(&format!("/watch/state?k={k}")).await;
+    let aud2: Value = serde_json::from_str(&raw_aud2).unwrap();
+    assert_eq!(aud2["state"]["qaList"][0]["text"], "Số liệu này ở đâu?");
+    assert!(aud2["state"]["qaList"][0].get("slide").is_none());
+    assert!(aud2["state"].get("copilot").is_none());
+
+    let (_, raw_pres) = t.get(&format!("/state?t={tok}")).await;
+    let pres: Value = serde_json::from_str(&raw_pres).unwrap();
+    assert_eq!(pres["state"]["qaList"][0]["slide"], 2);
+    assert_eq!(pres["state"]["copilot"]["result"]["clusters"][0]["topic"], "Số liệu");
+    t.srv.stop().await;
+}
+
+#[tokio::test]
 async fn one_vote_per_voter() {
     let mut t = setup().await;
     let vote = format!("/watch/vote?k={}", t.code());
@@ -232,6 +299,84 @@ async fn one_vote_per_voter() {
     assert_eq!(t.next_event(), Some(RemoteEvent::Vote { option: 1, voter: "a".into() }));
     t.audience.lock().unwrap().poll_close();
     assert_eq!(t.post(&vote, json!({ "option": 0, "voterId": "c" }), "1.2.3.4").await.0, 400);
+    t.srv.stop().await;
+}
+
+#[tokio::test]
+async fn per_viewer_i18n_gating_and_note_stripping() {
+    let t = setup().await;
+    let k = t.code();
+    let tok = t.tok();
+    std::fs::create_dir_all(t._dir.path().join("slides")).unwrap();
+    std::fs::write(
+        t._dir.path().join("slides/01.html"),
+        "<!doctype html><html><head></head><body><h1>Xin chào</h1><aside class=\"notes\">Bí mật</aside></body></html>",
+    )
+    .unwrap();
+    t.srv.set_deck(Some(RemoteDeck {
+        id: "d-i18n".into(),
+        title: "Test i18n".into(),
+        root: t._dir.path().to_path_buf(),
+        size: (1920, 1080),
+        slides: vec![RemoteSlide { file: "slides/01.html".into(), title: "Trang 1".into(), notes: "Bí mật".into() }],
+    }));
+    t.srv.set_translator(Some(std::sync::Arc::new(|_root, _rel, lang, html| {
+        if lang == "en" {
+            html.replace("Xin chào", "Hello World").replace("Bí mật", "Secret Note")
+        } else if lang == "fr" {
+            html.replace("Xin chào", "Bonjour")
+        } else {
+            html.to_string()
+        }
+    })));
+    t.srv.broadcast(&Snapshot {
+        index: 0,
+        max_reached: 0,
+        showing: true,
+        i18n_open: true,
+        i18n_langs: vec![LangOption { code: "en".into(), label: "English".into() }],
+        i18n_all_langs: vec![
+            LangOption { code: "en".into(), label: "English".into() },
+            LangOption { code: "fr".into(), label: "Français".into() },
+        ],
+        ..Default::default()
+    });
+
+    // Khán giả CHỈ thấy `en` (không rò rỉ `i18nAllLangs` hay `fr`)
+    let (_, raw_aud) = t.get(&format!("/watch/state?k={k}")).await;
+    let aud: Value = serde_json::from_str(&raw_aud).unwrap();
+    assert_eq!(aud["state"]["i18nOpen"], true);
+    assert_eq!(aud["state"]["i18nLangs"].as_array().unwrap().len(), 1);
+    assert_eq!(aud["state"]["i18nLangs"][0]["code"], "en");
+    assert!(aud["state"].get("i18nAllLangs").is_none());
+
+    // Diễn giả thấy đầy đủ `en` & `fr`
+    let (_, raw_pres) = t.get(&format!("/state?t={tok}")).await;
+    let pres: Value = serde_json::from_str(&raw_pres).unwrap();
+    assert_eq!(pres["state"]["i18nAllLangs"].as_array().unwrap().len(), 2);
+
+    // Khán giả tải ?lang=en → nhận bản tiếng Anh, KHÔNG lộ ghi chú đã dịch
+    let (s_en, body_en) = t.get(&format!("/watch/{k}/deck/d-i18n/slides/01.html?lang=en")).await;
+    assert_eq!(s_en, 200);
+    assert!(body_en.contains("Hello World"));
+    assert!(!body_en.contains("Secret Note") && !body_en.contains("Bí mật"));
+
+    // Khán giả cố tải ?lang=fr (chưa mở) → trả về bản gốc
+    let (s_fr, body_fr) = t.get(&format!("/watch/{k}/deck/d-i18n/slides/01.html?lang=fr")).await;
+    assert_eq!(s_fr, 200);
+    assert!(body_fr.contains("Xin chào") && !body_fr.contains("Bonjour"));
+
+    // Diễn giả tắt i18nOpen → khán giả không còn chọn được ?lang=en
+    t.srv.broadcast(&Snapshot {
+        index: 0,
+        max_reached: 0,
+        showing: true,
+        i18n_open: false,
+        i18n_langs: vec![LangOption { code: "en".into(), label: "English".into() }],
+        ..Default::default()
+    });
+    let (_, body_off) = t.get(&format!("/watch/{k}/deck/d-i18n/slides/01.html?lang=en")).await;
+    assert!(body_off.contains("Xin chào") && !body_off.contains("Hello World"));
     t.srv.stop().await;
 }
 

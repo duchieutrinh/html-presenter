@@ -12,6 +12,7 @@ pub mod dom;
 mod editor;
 mod entities;
 pub mod htmledit;
+pub mod i18n;
 pub mod library;
 pub mod shared;
 pub mod spell;

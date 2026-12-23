@@ -41,6 +41,9 @@ pub struct Question {
     pub at: i64,
     pub answered: bool,
     pub spotlight: bool,
+    /// Số slide (1-indexed) khán giả đang xem lúc gửi câu hỏi (CHỈ dùng nội bộ cho diễn giả & AI, không lộ ra màn khán giả).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -58,6 +61,13 @@ pub struct Poll {
     pub options: Vec<PollOption>,
     pub open: bool,
     pub show_on_audience: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LangOption {
+    pub code: String,
+    pub label: String,
 }
 
 /// Giống `snapshot()` của main.js (JSON camelCase).
@@ -84,6 +94,18 @@ pub struct Snapshot {
     pub total: usize,
     pub digits: String,
     pub lang: String,
+    /// Bật/tắt chế độ cho phép khán giả tự chọn ngôn ngữ xem slide trên điện thoại.
+    #[serde(default)]
+    pub i18n_open: bool,
+    /// Danh sách ngôn ngữ được diễn giả MỞ cho khán giả (hiển thị trong `watch.html`).
+    #[serde(default)]
+    pub i18n_langs: Vec<LangOption>,
+    /// Toàn bộ gói ngôn ngữ có sẵn trong bộ slide (CHỈ gửi trong `presenter_payload`, không lộ ra màn khán giả).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub i18n_all_langs: Vec<LangOption>,
+    /// Trạng thái AI Co-pilot (CHỈ gửi trong `presenter_payload`, tuyệt đối không gửi trong `audience_payload`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copilot: Option<Value>,
 }
 
 impl Default for Snapshot {
@@ -107,6 +129,10 @@ impl Default for Snapshot {
             total: 0,
             digits: String::new(),
             lang: "vi".into(),
+            i18n_open: false,
+            i18n_langs: Vec::new(),
+            i18n_all_langs: Vec::new(),
+            copilot: None,
         }
     }
 }
@@ -160,7 +186,20 @@ impl AudienceState {
 
     /// Câu hỏi mới lên đầu; giữ tối đa [`QA_MAX`] câu.
     pub fn submit_question(&mut self, author: &str, text: &str) -> Question {
-        let q = Question { id: rand_hex(4), author: author.into(), text: text.into(), at: now_ms(), answered: false, spotlight: false };
+        self.submit_question_at(author, text, None)
+    }
+
+    /// Như [`submit_question`] nhưng kèm `slide` (1-indexed) khán giả đang xem lúc đặt câu hỏi (chỉ lưu nội bộ cho diễn giả/AI).
+    pub fn submit_question_at(&mut self, author: &str, text: &str, slide: Option<usize>) -> Question {
+        let q = Question {
+            id: rand_hex(4),
+            author: author.into(),
+            text: text.into(),
+            at: now_ms(),
+            answered: false,
+            spotlight: false,
+            slide: slide.filter(|&n| n >= 1),
+        };
         self.qa_list.insert(0, q.clone());
         self.qa_list.truncate(QA_MAX);
         q
@@ -182,6 +221,17 @@ impl AudienceState {
     pub fn qa_spotlight(&mut self, id: &str) {
         let on = self.qa_list.iter().find(|q| q.id == id).map(|q| !q.spotlight).unwrap_or(false);
         for q in &mut self.qa_list { q.spotlight = q.id == id && on; }
+    }
+
+    /// Đánh dấu nhiều câu hỏi là đã trả lời (dùng khi trả lời xong cả nhóm Co-pilot) và tắt spotlight của các câu đó.
+    pub fn qa_answer_batch(&mut self, ids: &[String]) {
+        if ids.is_empty() { return; }
+        for q in &mut self.qa_list {
+            if ids.iter().any(|id| id == &q.id) {
+                q.answered = true;
+                q.spotlight = false;
+            }
+        }
     }
 
     pub fn qa_delete(&mut self, id: &str) { self.qa_list.retain(|q| q.id != id); }
@@ -223,6 +273,12 @@ impl AudienceState {
         let id = arg.as_str().unwrap_or("");
         match name {
             "qaAnswer" => { self.qa_answer(id); }
+            "qaAnswerBatch" => {
+                if let Some(arr) = arg.as_array() {
+                    let ids: Vec<String> = arr.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                    self.qa_answer_batch(&ids);
+                }
+            }
             "qaSpotlight" => self.qa_spotlight(id),
             "qaDelete" => self.qa_delete(id),
             "pollCreate" => {

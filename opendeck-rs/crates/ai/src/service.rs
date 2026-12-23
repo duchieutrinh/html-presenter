@@ -84,6 +84,9 @@ pub struct SendArgs {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// Ghi đè model cho riêng lượt này (Hybrid Smart Routing — không sửa accounts.json).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// [{id, name, kind}] — file đã đính kèm (attach)
     #[serde(default)]
     pub files: Vec<Value>,
@@ -736,6 +739,21 @@ impl AiService {
         out
     }
 
+    /// Cập nhật `<ghi-nho>` từ phòng cộng tác (`emit = false` để tránh vòng lặp phản xạ WS).
+    pub fn set_brief_from_shared(&self, upd: &Value, emit: bool) -> C::Brief {
+        let i = &self.inner;
+        let mut st = i.st.lock().unwrap();
+        let (k, _) = i.now(&mut st);
+        let b = i.book(&mut st, &k);
+        b.brief = C::fix_brief(Some(upd));
+        let out = b.brief.clone();
+        i.store(&mut st, &k);
+        if emit {
+            i.emit(UiEvent::Brief { key: k });
+        }
+        out
+    }
+
     // ───── một lượt ─────
 
     /// Gửi yêu cầu. Trợ lý đang làm thì xếp hàng → {queued: true}.
@@ -777,7 +795,7 @@ impl AiService {
         let title = chrono::Local::now().format("Bo slide %Y-%m-%d %H%M").to_string();
         self.inner.create_deck(&title).await?;
         let text = if a.text.trim().is_empty() { "Làm bài trình bày từ file đính kèm.".into() } else { a.text.trim().to_string() };
-        send(&self.inner, SendArgs { text, account_id: a.account_id, files: a.files, ..Default::default() }, true).await?;
+        send(&self.inner, SendArgs { text, account_id: a.account_id, model: a.model, files: a.files, ..Default::default() }, true).await?;
         Ok(())
     }
 
@@ -841,10 +859,8 @@ impl AiService {
         Ok((names, self.inner.library.list()))
     }
 
-    /// Rà soát chính tả Tầng 1 bằng AI (hỗ trợ cả `ReviewDepth::Spell` nhanh và `ReviewDepth::DeepLogic` sâu).
-    /// Tự bỏ qua CLI/Ollama chưa đăng nhập và ưu tiên REST API nhanh nếu người dùng chưa chọn tài khoản.
-    /// Trả `(issues, tên_model_đã_chạy)`.
-    pub async fn review_ai(&self, account_id: Option<&str>, slides: Vec<edit::spell::SlideText>, depth: crate::spell::ReviewDepth, cancel: CancellationToken) -> R<(Vec<edit::spell::TextIssue>, String)> {
+    /// Chọn tài khoản AI sẵn sàng (nếu không chỉ định thì ưu tiên REST API nhanh, bỏ qua Ollama mặc định).
+    async fn pick_ai_account(&self, account_id: Option<&str>) -> R<(Account, String)> {
         let all = self.inner.accounts.list();
         let chosen = if let Some(id) = account_id.filter(|s| !s.is_empty()) {
             let acc = all.iter().find(|x| x.id == id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
@@ -854,7 +870,6 @@ impl AiService {
             }
             acc
         } else {
-            // Ưu tiên REST API đã kết nối (tránh gọi nhầm CLI chưa đăng nhập hoặc Ollama chưa bật)
             let mut order = all.clone();
             order.sort_by_key(|a| match a.provider.as_str() {
                 "gemini" => 0,
@@ -880,6 +895,358 @@ impl AiService {
             Some(m) => format!("{} ({m})", chosen.label.trim()),
             None => chosen.label.trim().to_string(),
         };
+        Ok((chosen, used_label))
+    }
+
+    /// Đọc `(file_tương_đối, html_gốc)` của slide `slide_num` (1-indexed) để thử nghiệm trong RAM.
+    pub fn read_slide_html(&self, slide_num: usize) -> R<(String, String)> {
+        let d = self.inner.ops.deck().ok_or("Chưa mở bộ slide nào.")?;
+        let idx = slide_num.checked_sub(1).ok_or("Số slide không hợp lệ.")?;
+        let s = d.slides.get(idx).ok_or_else(|| format!("Không có slide {slide_num}."))?;
+        let abs = self.inner.ops.abs(&s.file)?;
+        let html = std::fs::read_to_string(&abs).map_err(|e| format!("Slide {slide_num}: {e}"))?;
+        Ok((s.file.clone(), html))
+    }
+
+    /// Chạy Skill Sandbox/Eval trên bản sao TRONG RAM của 1 slide mẫu (tuyệt đối không sửa file gốc).
+    pub async fn sandbox_eval(&self, req: crate::sandbox::SandboxRequest, cancel: CancellationToken) -> R<crate::sandbox::SandboxResult> {
+        let d = self.inner.ops.deck().ok_or("Chưa mở bộ slide nào để làm mẫu thử.")?;
+        let (slide_file, orig_html) = self.read_slide_html(req.slide_num)?;
+        let mut req = req;
+        req.slide_file = slide_file;
+        let (chosen, used_label) = self.pick_ai_account(req.account_id.as_deref()).await?;
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        crate::sandbox::run_sandbox_in_memory(
+            &chosen,
+            &used_label,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &d.root,
+            &orig_html,
+            &req,
+            cancel,
+        )
+        .await
+    }
+
+    /// Áp dụng kết quả thử nghiệm Sandbox lên slide thật, bọc trong 1 `Turn` để hoàn tác 1 chạm.
+    pub fn sandbox_apply(&self, res: &crate::sandbox::SandboxResult) -> R<String> {
+        if let Some(e) = &res.guard_error {
+            return Err(format!("Bản thử chưa qua kiểm tra an toàn: {e}"));
+        }
+        let i = &self.inner;
+        let deck = i.ops.deck().ok_or("Chưa mở bộ slide nào.")?;
+        crate::guard::check_slide(&res.after_html, &res.before_html, &deck.root, &res.slide_file)?;
+        let abs = i.ops.abs(&res.slide_file)?;
+        let turn_id = format!("sandbox-{}", rid());
+        let turn = Arc::new(Mutex::new(Turn::new(&deck.root)));
+        let touched = {
+            let mut touch = |p: &Path| {
+                turn.lock().unwrap().touch(p);
+            };
+            let wr = i.ops.write_source(&res.slide_file, &res.after_html, &res.base_hash, &mut touch);
+            let list = turn.lock().unwrap().seal();
+            wr?;
+            list
+        };
+        let mut changed = touched;
+        if !changed.contains(&abs) {
+            changed.push(abs);
+        }
+        let mut st = i.st.lock().unwrap();
+        st.turns.insert(turn_id.clone(), turn);
+        drop(st);
+        i.emit_changed(changed);
+        Ok(turn_id)
+    }
+
+    /// Gợi ý gom nhóm Q&A & trả lời ngắn dựa trên ghi chú diễn giả (`notes`) bằng tài khoản nhanh/rẻ.
+    /// Chỉ chạy thủ công khi diễn giả bấm nút; hoàn toàn chỉ đọc, không chạm file bộ slide.
+    pub async fn suggest_qa(
+        &self,
+        router_prefs: &crate::router::RouterPrefs,
+        preferred_account_id: Option<&str>,
+        available_models: &std::collections::HashMap<String, Vec<String>>,
+        qa: Vec<crate::copilot::QaInput>,
+        notes: Vec<crate::copilot::SlideNote>,
+        unanswered_only: bool,
+        cancel: CancellationToken,
+    ) -> R<crate::copilot::CopilotResult> {
+        let all = self.inner.accounts.list();
+        let mut candidates = Vec::with_capacity(all.len());
+        let mut ready_fast_rest = false;
+        // Xét các tài khoản REST API trước để tránh gọi subprocess CLI không cần thiết khi đã có key nhanh
+        let mut ordered = all.clone();
+        ordered.sort_by_key(|a| match a.provider.as_str() {
+            "gemini" => 0,
+            "openai" => 1,
+            "anthropic" => 2,
+            "claude" | "codex" => 3,
+            "ollama" => 4,
+            _ => 5,
+        });
+        for acc in ordered {
+            let is_cli = acc.provider == "claude" || acc.provider == "codex";
+            let is_skip_ollama = acc.provider == "ollama" && (router_prefs.low_spec_mode || acc.base_url.is_none());
+            let in_fast_slot = router_prefs
+                .slot_fast
+                .as_deref()
+                .and_then(|s| s.split("::").next())
+                .is_some_and(|id| id.trim() == acc.id);
+            let logged_in = if is_skip_ollama || (is_cli && ready_fast_rest && !in_fast_slot) {
+                false
+            } else {
+                let ok = self.inner.accounts.status(&acc).await.logged_in;
+                if ok && !is_cli && acc.provider != "ollama" {
+                    ready_fast_rest = true;
+                }
+                ok
+            };
+            candidates.push(crate::router::CandidateAccount {
+                id: acc.id.clone(),
+                provider: acc.provider.clone(),
+                label: acc.label.clone(),
+                model: acc.model.clone(),
+                has_custom_base: acc.base_url.is_some(),
+                logged_in,
+                available_models: available_models.get(&acc.id).cloned().unwrap_or_default(),
+            });
+        }
+
+        let (mut chosen, used_label, model_short) = if let Some(dec) = crate::router::resolve_route(crate::router::TaskTier::Fast, &candidates, router_prefs, preferred_account_id) {
+            let mut acc = all.iter().find(|x| x.id == dec.account_id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
+            if let Some(m) = dec.model_override.filter(|s| !s.trim().is_empty()) {
+                acc.model = Some(m);
+            }
+            let lbl = match acc.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) => format!("{} ({m})", acc.label.trim()),
+                None => acc.label.trim().to_string(),
+            };
+            (acc, lbl, dec.model_short)
+        } else {
+            let (acc, lbl) = self.pick_ai_account(preferred_account_id).await?;
+            let short = crate::router::short_model_name(&acc.provider, acc.model.as_deref());
+            (acc, lbl, short)
+        };
+        if chosen.provider == "claude" && chosen.model.is_none() {
+            chosen.model = Some("haiku".into());
+        }
+
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        crate::copilot::run_copilot(
+            &chosen,
+            &used_label,
+            &model_short,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &qa,
+            &notes,
+            unanswered_only,
+            cancel,
+        )
+        .await
+    }
+
+    /// Dịch toàn bộ khối chữ bộ slide sang file sidecar `i18n/<lang>.json` bằng model nhanh/rẻ.
+    /// Tuyệt đối không sửa file HTML gốc trên đĩa.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn translate_deck(
+        &self,
+        router_prefs: &crate::router::RouterPrefs,
+        preferred_account_id: Option<&str>,
+        available_models: &std::collections::HashMap<String, Vec<String>>,
+        slides: Vec<edit::spell::SlideText>,
+        lang: String,
+        label_override: Option<String>,
+        cancel: CancellationToken,
+    ) -> R<(edit::i18n::DeckTranslation, usize, String)> {
+        let all = self.inner.accounts.list();
+        let mut candidates = Vec::with_capacity(all.len());
+        let mut ready_fast_rest = false;
+        let mut ordered = all.clone();
+        ordered.sort_by_key(|a| match a.provider.as_str() {
+            "gemini" => 0,
+            "openai" => 1,
+            "anthropic" => 2,
+            "claude" | "codex" => 3,
+            "ollama" => 4,
+            _ => 5,
+        });
+        for acc in ordered {
+            let is_cli = acc.provider == "claude" || acc.provider == "codex";
+            let is_skip_ollama = acc.provider == "ollama" && (router_prefs.low_spec_mode || acc.base_url.is_none());
+            let in_fast_slot = router_prefs
+                .slot_fast
+                .as_deref()
+                .and_then(|s| s.split("::").next())
+                .is_some_and(|id| id.trim() == acc.id);
+            let logged_in = if is_skip_ollama || (is_cli && ready_fast_rest && !in_fast_slot) {
+                false
+            } else {
+                let ok = self.inner.accounts.status(&acc).await.logged_in;
+                if ok && !is_cli && acc.provider != "ollama" {
+                    ready_fast_rest = true;
+                }
+                ok
+            };
+            candidates.push(crate::router::CandidateAccount {
+                id: acc.id.clone(),
+                provider: acc.provider.clone(),
+                label: acc.label.clone(),
+                model: acc.model.clone(),
+                has_custom_base: acc.base_url.is_some(),
+                logged_in,
+                available_models: available_models.get(&acc.id).cloned().unwrap_or_default(),
+            });
+        }
+        let (mut chosen, model_short) = if let Some(dec) = crate::router::resolve_route(
+            crate::router::TaskTier::Fast,
+            &candidates,
+            router_prefs,
+            preferred_account_id,
+        ) {
+            let mut acc = all.iter().find(|x| x.id == dec.account_id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
+            if let Some(m) = dec.model_override.filter(|s| !s.trim().is_empty()) {
+                acc.model = Some(m);
+            }
+            (acc, dec.model_short)
+        } else {
+            let (acc, _) = self.pick_ai_account(preferred_account_id).await?;
+            let short = crate::router::short_model_name(&acc.provider, acc.model.as_deref());
+            (acc, short)
+        };
+        if chosen.provider == "claude" && chosen.model.is_none() {
+            chosen.model = Some("haiku".into());
+        }
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        let (tr, count) = crate::i18n::run_translate_deck(
+            &chosen,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &slides,
+            &lang,
+            label_override.as_deref(),
+            cancel,
+        )
+        .await?;
+        Ok((tr, count, model_short))
+    }
+
+    /// Đồng sáng tạo bản nháp Brand Kit `.odkit` cùng AI (chỉ tạo bản nháp trong RAM để người dùng xem/chỉnh trước khi lưu).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_brand_kit(
+        &self,
+        router_prefs: &crate::router::RouterPrefs,
+        preferred_account_id: Option<&str>,
+        available_models: &std::collections::HashMap<String, Vec<String>>,
+        brief: String,
+        hint_name: String,
+        hint_colors: String,
+        author: String,
+        cancel: CancellationToken,
+    ) -> R<crate::brandkit_ai::BrandKitDraft> {
+        let all = self.inner.accounts.list();
+        let mut candidates = Vec::with_capacity(all.len());
+        let mut ready_rest = false;
+        let mut ordered = all.clone();
+        ordered.sort_by_key(|a| match a.provider.as_str() {
+            "gemini" => 0,
+            "openai" => 1,
+            "anthropic" => 2,
+            "claude" | "codex" => 3,
+            "ollama" => 4,
+            _ => 5,
+        });
+        for acc in ordered {
+            let is_cli = acc.provider == "claude" || acc.provider == "codex";
+            let is_skip_ollama = acc.provider == "ollama" && (router_prefs.low_spec_mode || acc.base_url.is_none());
+            let in_strong_slot = router_prefs
+                .slot_strong
+                .as_deref()
+                .and_then(|s| s.split("::").next())
+                .is_some_and(|id| id.trim() == acc.id);
+            let logged_in = if is_skip_ollama || (is_cli && ready_rest && !in_strong_slot && preferred_account_id != Some(acc.id.as_str())) {
+                false
+            } else {
+                let ok = self.inner.accounts.status(&acc).await.logged_in;
+                if ok && !is_cli && acc.provider != "ollama" {
+                    ready_rest = true;
+                }
+                ok
+            };
+            candidates.push(crate::router::CandidateAccount {
+                id: acc.id.clone(),
+                provider: acc.provider.clone(),
+                label: acc.label.clone(),
+                model: acc.model.clone(),
+                has_custom_base: acc.base_url.is_some(),
+                logged_in,
+                available_models: available_models.get(&acc.id).cloned().unwrap_or_default(),
+            });
+        }
+        let (mut chosen, used_label, model_short) = if let Some(dec) = crate::router::resolve_route(crate::router::TaskTier::Design, &candidates, router_prefs, preferred_account_id) {
+            let mut acc = all.iter().find(|x| x.id == dec.account_id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
+            if let Some(m) = dec.model_override.filter(|s| !s.trim().is_empty()) {
+                acc.model = Some(m);
+            }
+            let lbl = match acc.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) => format!("{} ({m})", acc.label.trim()),
+                None => acc.label.trim().to_string(),
+            };
+            (acc, lbl, dec.model_short)
+        } else {
+            let (acc, lbl) = self.pick_ai_account(preferred_account_id).await?;
+            let short = crate::router::short_model_name(&acc.provider, acc.model.as_deref());
+            (acc, lbl, short)
+        };
+        if chosen.provider == "claude" && chosen.model.is_none() {
+            chosen.model = Some("sonnet".into());
+        }
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        crate::brandkit_ai::run_brandkit_ai(
+            &chosen,
+            &used_label,
+            &model_short,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &brief,
+            &hint_name,
+            &hint_colors,
+            &author,
+            cancel,
+        )
+        .await
+    }
+
+    /// Rà soát chính tả Tầng 1 bằng AI (hỗ trợ cả `ReviewDepth::Spell` nhanh và `ReviewDepth::DeepLogic` sâu).
+    /// Tự bỏ qua CLI/Ollama chưa đăng nhập và ưu tiên REST API nhanh nếu người dùng chưa chọn tài khoản.
+    /// Trả `(issues, tên_model_đã_chạy)`.
+    pub async fn review_ai(&self, account_id: Option<&str>, slides: Vec<edit::spell::SlideText>, depth: crate::spell::ReviewDepth, cancel: CancellationToken) -> R<(Vec<edit::spell::TextIssue>, String)> {
+        let (chosen, used_label) = self.pick_ai_account(account_id).await?;
         let mcp = self.inner.asker_mcp().await?;
         let bin = self.inner.accounts.bin(&chosen.provider);
         let env = self.inner.accounts.env(&chosen);
@@ -979,7 +1346,10 @@ fn send(inner: &Arc<Inner>, a: SendArgs, fresh: bool) -> BoxFut<'_, R<Value>> {
             return Ok(json!({ "queued": true }));
         }
         let deck = i.ops.deck().ok_or("Chưa mở bộ slide")?;
-        let account = a.account_id.as_deref().and_then(|id| i.accounts.get(id)).unwrap_or_else(|| i.accounts.list().remove(0));
+        let mut account = a.account_id.as_deref().and_then(|id| i.accounts.get(id)).unwrap_or_else(|| i.accounts.list().remove(0));
+        if let Some(m) = a.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            account.model = Some(m.to_string());
+        }
         let (key, chat) = i.now(&mut st);
         let mut att = Vec::new();
         for f in &a.files {
@@ -1408,5 +1778,41 @@ impl Inner {
         }
         self.emit(UiEvent::Reset);
         Ok(dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deckops::{FileDeck, NoScreens};
+
+    #[test]
+    fn set_brief_from_shared_respects_emit_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AiConfig {
+            data_dir: tmp.path().join("ai"),
+            decks_dir: tmp.path().join("decks"),
+            can_install: false,
+            gemini_base: None,
+            home_dir: Some(tmp.path().join("home")),
+        };
+        let svc = AiService::new(cfg, Arc::new(FileDeck::new()), Arc::new(NoScreens));
+        let mut rx = svc.events();
+
+        let b = svc.set_brief_from_shared(
+            &json!({
+                "goal": "Pitch Series A",
+                "audience": "Nhà đầu tư",
+                "items": [{ "kind": "constraint", "text": "Tối đa 12 slide" }]
+            }),
+            false,
+        );
+        assert_eq!(b.goal, "Pitch Series A");
+        assert_eq!(b.audience, "Nhà đầu tư");
+        assert_eq!(b.items.len(), 1);
+        assert!(rx.try_recv().is_err(), "emit = false không được phát UiEvent::Brief");
+
+        svc.set_brief_from_shared(&json!({ "goal": "Cập nhật có emit" }), true);
+        assert!(matches!(rx.try_recv(), Ok(AiEvent::Ui(UiEvent::Brief { .. }))));
     }
 }

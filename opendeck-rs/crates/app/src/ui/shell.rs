@@ -1,9 +1,9 @@
-//! Khung cửa sổ chính: thanh trên 36px + rail 56px, menu thả xuống, nút chọn 5 theme (header.css, home.html).
+//! Khung cửa sổ chính: thanh trên 36px + rail co dãn, menu thả xuống, hộp thoại Cài đặt (gồm 5 theme, vị trí & độ rộng rail).
 
 use super::icons as ic;
 use super::style::*;
 use crate::app::{App, Menu, Msg, Page, XState};
-use crate::layout::{HEADER, RAIL};
+use crate::layout::{self, HEADER};
 use iced::widget::{button, column, container, mouse_area, row, stack, text, tooltip, Column, Space};
 #[allow(unused_imports)]
 use serde_json;
@@ -57,15 +57,6 @@ fn theme_dot<'a>(bg: iced::Color, acc: iced::Color, size: f32) -> Element<'a, Ms
     ].into()
 }
 
-/// Nút chọn 5 theme Sáng/Tối trên thanh header.
-fn theme_btn(a: &App) -> Element<'_, Msg> {
-    let p = pal();
-    let on = a.menu == Some(Menu::Theme);
-    let dot = container(theme_dot(p.sw_bg, p.sw_acc, 14.0)).clip(true).style(panel(p.sw_bg, 7.0, Some(p.line2)));
-    let r = row![dot, text(p.name).size(12.5).font(MEDIUM).color(p.ink)].spacing(6).align_y(Alignment::Center);
-    button(r).padding([4, 10]).style(if on { rail_on } else { outline }).on_press(Msg::Menu(Some(Menu::Theme))).into()
-}
-
 /// Thanh trên ở màn sửa slide (editor.html .top).
 fn edit_header(a: &App) -> Element<'_, Msg> {
     let p = pal();
@@ -84,14 +75,41 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
     let redo = icon_btn_pos(ic::BREDO, "Làm lại (Ctrl/⌘⇧Z)", a.ed.redo.then(|| Msg::EditCmd("redo", serde_json::Value::Null)), tooltip::Position::Left);
     let right = row![
         undo, redo, Space::new().width(6),
-        theme_btn(a), Space::new().width(6),
+        {
+            let lang_lbl = a.i18n.active_lang.as_deref().map(|s| format!("Ngôn ngữ: {}", s.to_ascii_uppercase())).unwrap_or_else(|| "Ngôn ngữ".into());
+            button(text(lang_lbl).size(12.5).font(MEDIUM).color(if a.i18n.active_lang.is_some() { p.acc } else { p.ink }))
+                .padding([4, 10])
+                .style(if a.i18n.active_lang.is_some() { rail_on } else { outline })
+                .on_press(Msg::I18n(crate::i18nctl::I18nMsg::Open))
+        },
+        Space::new().width(4),
+        button(text(if a.collab.connected { "Cộng tác ●" } else { "Cộng tác" }).size(12.5).font(MEDIUM).color(if a.collab.connected { p.ok } else { p.ink }))
+            .padding([4, 10])
+            .style(if a.collab.open { rail_on } else { outline })
+            .on_press(Msg::Collab(crate::collabctl::CollabMsg::Open)),
+        if a.collab.connected {
+            Element::from(
+                button(text("Ghim góp ý").size(12.5).font(MEDIUM).color(rgb(0xd97706)))
+                    .padding([4, 10])
+                    .style(outline)
+                    .on_press(Msg::Collab(crate::collabctl::CollabMsg::StartPinMode)),
+            )
+        } else {
+            Space::new().width(0).into()
+        },
+        Space::new().width(4),
         button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center)).padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)),
     ].spacing(4).align_y(Alignment::Center);
     column![
-        drag_bar(container(stack![
-            container(text(title).size(14).color(p.muted)).center_x(Length::Fill).center_y(HEADER - 1.0),
-            row![left, Space::new().width(Length::Fill), right, Space::new().width(8), win_controls(p.dark)].align_y(Alignment::Center).height(HEADER - 1.0),
-        ]).padding(Padding { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 }).height(HEADER - 1.0).width(Length::Fill).style(fill(p.bg))),
+        drag_bar(container(
+            row![
+                left,
+                container(text(title).size(13.5).color(p.muted).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true).center_x(Length::Fill).padding([0, 10]),
+                right,
+                Space::new().width(8),
+                win_controls(p.dark),
+            ].align_y(Alignment::Center).height(HEADER - 1.0)
+        ).padding(Padding { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 }).height(HEADER - 1.0).width(Length::Fill).style(fill(p.bg))),
         container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
     ].into()
 }
@@ -114,8 +132,15 @@ pub fn header(a: &App) -> Element<'_, Msg> {
         left = left.push(menu_btn("Xuất", Msg::Menu(Some(Menu::Export)), a.menu == Some(Menu::Export)));
         left = left.push(button(icon(ic::BADD, 18.0, p.ico)).padding([5, 7]).style(if a.menu == Some(Menu::Add) { rail_on } else { flat }).on_press(Msg::Menu(Some(Menu::Add))));
     }
-    let mut right = row![theme_btn(a)].spacing(8).align_y(Alignment::Center);
+    let mut right = row![].spacing(8).align_y(Alignment::Center);
     if in_deck {
+        let lang_lbl = a.i18n.active_lang.as_deref().map(|s| format!("Ngôn ngữ: {}", s.to_ascii_uppercase())).unwrap_or_else(|| "Ngôn ngữ".into());
+        right = right.push(
+            button(text(lang_lbl).size(12.5).font(MEDIUM).color(if a.i18n.active_lang.is_some() { p.acc } else { p.ink }))
+                .padding([4, 10])
+                .style(if a.i18n.active_lang.is_some() { rail_on } else { outline })
+                .on_press(Msg::I18n(crate::i18nctl::I18nMsg::Open)),
+        );
         right = right.push(button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center))
             .padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)));
     }
@@ -126,26 +151,157 @@ pub fn header(a: &App) -> Element<'_, Msg> {
     ].into()
 }
 
-fn rail_btn<'a>(src: &'static str, tip: &'a str, on: bool, m: Msg) -> Element<'a, Msg> {
+fn rail_btn<'a>(src: &'static str, label: &'a str, on: bool, expanded: bool, m: Msg) -> Element<'a, Msg> {
     let p = pal();
-    let b = button(container(icon(src, 20.0, if on { p.ink } else { p.ico })).center(36)).padding(0).width(36).height(36).style(if on { rail_on } else { flat }).on_press(m);
-    tooltip(b, container(text(tip).size(12)).padding([4, 8]).style(tip_box()), tooltip::Position::Right).into()
+    let ico = icon(src, 19.0, if on { p.ink } else { p.ico });
+    if expanded {
+        let content = row![ico, text(label).size(13).font(if on { SEMI } else { MEDIUM }).color(if on { p.ink } else { p.muted }).wrapping(iced::widget::text::Wrapping::None)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        button(container(content).width(Length::Fill).align_x(Alignment::Start))
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(if on { rail_on } else { flat })
+            .on_press(m)
+            .into()
+    } else {
+        let b = button(container(ico).center(36))
+            .padding(0)
+            .width(36)
+            .height(36)
+            .style(if on { rail_on } else { flat })
+            .on_press(m);
+        let pos = tooltip::Position::Right;
+        tooltip(b, container(text(label).size(12)).padding([4, 8]).style(tip_box()), pos).into()
+    }
 }
 
-/// Rail biểu tượng bên trái.
+/// Rail điều hướng có thể kéo co dãn (56–220px), tự hiện nhãn khi đủ rộng và đặt được bên Trái/Phải.
 pub fn rail(a: &App) -> Element<'_, Msg> {
     let p = pal();
+    let rw = a.rail_w.clamp(layout::RAIL_MIN, layout::RAIL_MAX);
+    let expanded = rw >= layout::RAIL_LABEL_THRESHOLD;
+    let body_w = (rw - layout::SPLIT_HIT).max(46.0);
     let col = column![
-        rail_btn(ic::HOME, "Trang chủ", a.page == Page::Start, Msg::Page(Page::Start)),
-        rail_btn(ic::SLIDES, "Slides của tôi", a.page == Page::Slides, Msg::Page(Page::Slides)),
-        rail_btn(ic::VIDEOS, "Videos của tôi", a.page == Page::Videos, Msg::Page(Page::Videos)),
+        rail_btn(ic::HOME, "Trang chủ", a.page == Page::Start, expanded, Msg::Page(Page::Start)),
+        rail_btn(ic::SLIDES, "Slides của tôi", a.page == Page::Slides, expanded, Msg::Page(Page::Slides)),
+        rail_btn(ic::VIDEOS, "Videos của tôi", a.page == Page::Videos, expanded, Msg::Page(Page::Videos)),
+        rail_btn(ic::BZIP, "Kho & Brand Kit", a.page == Page::Vault, expanded, Msg::Page(Page::Vault)),
         Space::new().height(Length::Fill),
-        rail_btn(ic::BHELP, "Hướng dẫn sử dụng", false, Msg::Guide(crate::app::Guide::Open)),
-    ].spacing(4).padding([10, 10]).align_x(Alignment::Center);
-    row![
-        container(col).width(RAIL - 1.0).height(Length::Fill).style(fill(p.bg)),
-        container(Space::new()).width(1).height(Length::Fill).style(fill(p.hair)),
-    ].into()
+        rail_btn(ic::AIGEAR, "Cài đặt", a.settings_open, expanded, Msg::SettingsOpen(true)),
+        rail_btn(ic::BHELP, "Hướng dẫn sử dụng", false, expanded, Msg::Guide(crate::app::Guide::Open)),
+    ]
+    .spacing(4)
+    .padding(if expanded { [10, 8] } else { [10, 5] })
+    .align_x(if expanded { Alignment::Start } else { Alignment::Center });
+
+    let panel_el = container(col).width(body_w).height(Length::Fill).style(fill(p.bg));
+    let splitter = super::deckview::v_splitter(a, crate::app::DragSplit::Rail, p.hair);
+    if a.rail_right {
+        row![splitter, panel_el].width(rw).height(Length::Fill).into()
+    } else {
+        row![panel_el, splitter].width(rw).height(Length::Fill).into()
+    }
+}
+
+/// Hộp thoại Cài đặt: chọn giao diện màu (5 theme Sáng/Tối), vị trí đặt thanh rail (Trái / Phải) và độ rộng nhanh.
+pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
+    if !a.settings_open {
+        return None;
+    }
+    let p = pal();
+    let cur_theme = current_theme();
+    let pick_btn = |label: &'static str, on: bool, m: Msg| -> Element<Msg> {
+        button(container(text(label).size(13).font(if on { SEMI } else { MEDIUM }).color(if on { p.acc } else { p.muted })).center_x(Length::Fill))
+            .width(Length::Fill)
+            .padding([9, 12])
+            .style(move |_, st| {
+                let pp = pal();
+                button::Style {
+                    background: Some(if on { pp.acc_soft } else if matches!(st, button::Status::Hovered) { pp.hov } else { pp.surface2 }.into()),
+                    border: Border { color: if on { pp.acc } else { pp.line2 }, width: 1.0, radius: 9.0.into() },
+                    text_color: if on { pp.acc } else { pp.muted },
+                    ..Default::default()
+                }
+            })
+            .on_press(m)
+            .into()
+    };
+    let mut theme_list = column![].spacing(4);
+    for t in ThemeId::ALL {
+        let tp = palette(t);
+        let on = t == cur_theme;
+        let sw = container(theme_dot(tp.sw_bg, tp.sw_acc, 22.0)).clip(true).style(panel(tp.sw_bg, 6.0, Some(p.line2)));
+        let r = row![
+            sw,
+            column![
+                text(tp.name).size(13).font(SEMI).color(p.ink),
+                text(tp.desc).size(11.5).color(p.muted),
+            ].width(Length::Fill),
+            container(if on { Element::from(icon(ic::CHECK, 15.0, p.acc)) } else { Space::new().into() }).width(18),
+        ].spacing(10).align_y(Alignment::Center);
+        let st = move |_: &iced::Theme, s: button::Status| {
+            let pp = pal();
+            let hov = matches!(s, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(if on { pp.acc_soft } else if hov { pp.hov } else { pp.surface2 }.into()),
+                text_color: pp.ink,
+                border: Border { color: if on { pp.acc } else { pp.line }, width: 1.0, radius: 9.0.into() },
+                ..Default::default()
+            }
+        };
+        theme_list = theme_list.push(button(r).width(Length::Fill).padding([7, 10]).style(st).on_press(Msg::SetTheme(t)));
+    }
+    let modal = container(
+        column![
+            row![
+                column![
+                    text("Cài đặt giao diện").size(17).font(BOLD).color(p.ink),
+                    text("Tự động lưu vào prefs.json").size(12).color(p.muted),
+                ].spacing(2).width(Length::Fill),
+                button(text("×").size(18).color(p.muted)).padding([2, 10]).style(flat).on_press(Msg::SettingsOpen(false)),
+            ].align_y(Alignment::Center),
+            container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
+            column![
+                text("CHỦ ĐỀ GIAO DIỆN (THEMES)").size(11.5).font(BOLD).color(p.muted),
+                theme_list,
+            ].spacing(6),
+            column![
+                text("VỊ TRÍ THANH ĐIỀU HƯỚNG (RAIL)").size(11.5).font(BOLD).color(p.muted),
+                row![
+                    pick_btn("Cạnh trái", !a.rail_right, Msg::SetRailSide(false)),
+                    pick_btn("Cạnh phải", a.rail_right, Msg::SetRailSide(true)),
+                ].spacing(8),
+            ].spacing(6),
+            column![
+                text(format!("ĐỘ RỘNG THANH RAIL ({:.0}px)", a.rail_w)).size(11.5).font(BOLD).color(p.muted),
+                row![
+                    pick_btn("Gọn (56px)", a.rail_w < layout::RAIL_LABEL_THRESHOLD, Msg::SetRailWidth(layout::RAIL_MIN)),
+                    pick_btn("Mở rộng hiện nhãn (188px)", a.rail_w >= layout::RAIL_LABEL_THRESHOLD, Msg::SetRailWidth(188.0)),
+                ].spacing(8),
+                text("Mẹo: bạn cũng có thể kéo trực tiếp cạnh thanh rail để co dãn tự do.").size(11.5).color(p.muted2),
+            ].spacing(6),
+            row![
+                button(text("Mở log").size(12.5)).padding([7, 12]).style(outline).on_press(Msg::OpenLog),
+                Space::new().width(Length::Fill),
+                button(text("Tài khoản AI…").size(13)).padding([7, 14]).style(outline).on_press(Msg::Ac(crate::app::Ac::Open)),
+                button(text("Đóng").size(13).font(SEMI)).padding([7, 16]).style(ink_pill).on_press(Msg::SettingsOpen(false)),
+            ].spacing(8),
+        ]
+        .spacing(14)
+        .width(460),
+    )
+    .padding(20)
+    .style(pop(p.surface, p.line));
+
+    let bg = mouse_area(
+        container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
+            background: Some(iced::Color::from_rgba8(0, 0, 0, 0.35).into()),
+            ..Default::default()
+        }),
+    )
+    .on_press(Msg::SettingsOpen(false));
+    Some(stack![bg, container(modal).center_x(Length::Fill).center_y(Length::Fill)].into())
 }
 
 fn item<'a>(icon_src: Option<&'static str>, title: &'a str, sub: Option<&'a str>, m: Msg) -> Element<'a, Msg> {
@@ -162,38 +318,6 @@ fn sep<'a>() -> Element<'a, Msg> {
     container(Space::new()).height(1).width(Length::Fill).style(fill(pal().hair)).padding([0, 4]).into()
 }
 
-/// Menu chọn 5 theme Sáng/Tối.
-fn theme_menu(a: &App) -> Option<Element<'_, Msg>> {
-    let p = pal();
-    let cur = current_theme();
-    let mut c = column![container(text("Giao diện (Themes)").size(11.5).font(BOLD).color(p.muted2)).padding([6, 10])].spacing(2);
-    for t in ThemeId::ALL {
-        let tp = palette(t);
-        let on = t == cur;
-        let sw = container(theme_dot(tp.sw_bg, tp.sw_acc, 22.0)).clip(true).style(panel(tp.sw_bg, 6.0, Some(p.line2)));
-        let r = row![
-            sw,
-            column![text(tp.name).size(13.5).font(SEMI).color(p.ink), text(tp.desc).size(11.5).color(p.muted)].width(Length::Fill),
-            container(if on { Element::from(icon(ic::CHECK, 15.0, p.acc)) } else { Space::new().into() }).width(18),
-        ].spacing(10).align_y(Alignment::Center);
-        let st = move |_: &iced::Theme, s: button::Status| {
-            let pp = pal();
-            let hov = matches!(s, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: if on { Some(pp.acc_soft.into()) } else if hov { Some(pp.hov.into()) } else { None },
-                text_color: pp.ink,
-                border: Border { radius: 8.0.into(), ..Default::default() },
-                ..Default::default()
-            }
-        };
-        c = c.push(button(r).width(Length::Fill).padding([8, 10]).style(st).on_press(Msg::SetTheme(t)));
-    }
-    let right_pad = if a.page == Page::Deck || a.page == Page::Edit { 260.0 } else { 150.0 };
-    let boxed = container(c.width(264)).padding(6).style(pop(p.surface, p.line));
-    let layer = column![Space::new().height(HEADER + 2.0), row![Space::new().width(Length::Fill), boxed, Space::new().width(right_pad)]];
-    Some(stack![mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill)).on_press(Msg::Menu(None)), layer].into())
-}
-
 /// Hộp menu thả xuống đang mở (vẽ đè, bấm ra ngoài để đóng).
 pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
     let p = pal();
@@ -203,6 +327,8 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             item(Some(ic::BOPEN), "Mở thư mục gói slide…", Some("Ctrl O"), Msg::PickFolder),
             item(Some(ic::BZIP), "Mở gói .zip / .hpdeck / .pptx…", None, Msg::PickFile),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
+            item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
+            item(Some(ic::BTEXT), "Đa ngôn ngữ slide (i18n)…", Some("i18n/<lang>.json · không sửa file gốc"), Msg::I18n(crate::i18nctl::I18nMsg::Open)),
             sep(),
             item(None, "Mở thư mục gói", None, Msg::RevealDeck),
             item(None, "Tải lại gói", Some("Ctrl R"), Msg::ReloadDeck),
@@ -224,10 +350,12 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             (440.0, c)
         }
         Menu::Ai => return ai_menu(a),
-        Menu::Theme => return theme_menu(a),
         Menu::EFile => (190.0, column![
             item(Some(ic::BZIP), "Lưu gói .zip", Some("Mở lại để sửa tiếp"), Msg::SaveZip),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
+            item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
+            item(Some(ic::BTEXT), "Đa ngôn ngữ slide (i18n)…", Some("i18n/<lang>.json · không sửa file gốc"), Msg::I18n(crate::i18nctl::I18nMsg::Open)),
+            item(Some(ic::BADDUP), "Cộng tác phòng…", Some("Khoá slide, góp ý ghim, <ghi-nho>"), Msg::Collab(crate::collabctl::CollabMsg::Open)),
             sep(),
             item(Some(ic::MHOME), "Về màn chính", None, Msg::Page(Page::Deck)),
         ]),
@@ -279,8 +407,9 @@ fn ai_menu(a: &App) -> Option<Element<'_, Msg>> {
         container(if a.gm.selected { Element::from(icon(ic::CHECK, 15.0, p_col.acc)) } else { Space::new().into() }).width(18),
     ].spacing(10).align_y(Alignment::Center)).width(Length::Fill).padding([7, 10]).style(menu_item).on_press(Msg::Gm(crate::app::Gm::Select(true))));
     c = c.push(sep()).push(item(Some(ic::AIGEAR), "Cài đặt AI, mô hình mặc định…", None, Msg::Ac(crate::app::Ac::Open)));
-    let avail = a.size.width - RAIL;
-    let left = RAIL + ((avail - 820.0) / 2.0).max(24.0) + 8.0 + 112.0;
+    let avail = a.size.width - a.rail_w;
+    let rail_off = if a.rail_right { 0.0 } else { a.rail_w };
+    let left = rail_off + ((avail - 820.0) / 2.0).max(24.0) + 8.0 + 112.0;
     let top = HEADER + 56.0 + 38.0 + 24.0 + 8.0 + 92.0 + 6.0 + 40.0 + if a.error.is_some() { 60.0 } else { 0.0 };
     let boxed = container(scrollable_opt(c)).width(370).padding(6).style(pop(p_col.surface, p_col.line));
     let layer = column![Space::new().height(top), row![Space::new().width(left.min(a.size.width - 382.0).max(8.0)), boxed]];

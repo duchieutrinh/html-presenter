@@ -22,19 +22,19 @@ use std::sync::{mpsc, Arc, RwLock};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page { Start, Slides, Videos, Deck, Edit }
+pub enum Page { Start, Slides, Videos, Vault, Deck, Edit }
 
 /// Cạnh panel đang kéo thả để đổi kích thước tự do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DragSplit { DeckLeft, EditLeft, EditRight, Notes }
+pub enum DragSplit { Rail, DeckLeft, EditLeft, EditRight, Notes }
 
 /// Menu thả xuống trên thanh trên.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Menu { File, Export, Add, Ai, Theme, EFile, EEdit, EView }
+pub enum Menu { File, Export, Add, Ai, EFile, EEdit, EView }
 
 /// Popup trên thanh của màn người trình bày.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PPop { Timer, Engage, Remote, Display }
+pub enum PPop { Timer, Engage, I18n, Remote, Display }
 
 /// Bảng nhỏ góc phải khi xuất file (export.js).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +146,10 @@ pub struct App {
     pub ai_files: Vec<PathBuf>,
     pub notes_size: f32,
     pub notes_ratio: f32,
+    pub rail_w: f32,
+    pub rail_right: bool,
+    pub settings_open: bool,
+    pub template_kit: Option<String>,
     pub deck_left_ratio: f32,
     pub edit_left_ratio: f32,
     pub edit_right_ratio: f32,
@@ -157,6 +161,9 @@ pub struct App {
     pub ai: crate::aictl::AiUi,
     pub spell: crate::ui::diff_review::SpellState,
     pub skills: crate::ui::skills::SkillState,
+    pub vault: crate::ui::vault::VaultState,
+    pub collab: crate::collabctl::CollabState,
+    pub i18n: crate::i18nctl::I18nState,
     pub multi_slides: std::collections::BTreeSet<usize>,
     pub select_anchor: Option<usize>,
     pub shift: bool,
@@ -172,6 +179,7 @@ pub struct App {
     pub hover_deck: Option<PathBuf>,
     pub hover_strip: Option<usize>,
     pub engage: Engage,
+    pub copilot: crate::ui::engage::CopilotState,
     export_cancel: Option<capture::Cancel>,
     thumb_gen: u64,
     thumb_cancel: Option<capture::Cancel>,
@@ -206,6 +214,13 @@ pub enum Msg {
     Page(Page),
     Menu(Option<Menu>),
     SetTheme(crate::ui::style::ThemeId),
+    SettingsOpen(bool),
+    OpenLog,
+    SetRailSide(bool),
+    SetRailWidth(f32),
+    PickTemplateKit(Option<String>),
+    NewFromTemplate(String),
+    PlaceComp(String, String),
     ToggleSide,
     PickFolder,
     PickFile,
@@ -253,9 +268,14 @@ pub enum Msg {
     AiAccounts(serde_json::Value),
     AiInput(text_editor::Action),
     AiSend,
+    AiConfirmSend,
+    AiCancelSend,
     AiQuick(String),
     Spell(crate::ui::diff_review::SpellMsg),
     Skill(crate::ui::skills::SkillMsg),
+    Vault(crate::ui::vault::VaultMsg),
+    Collab(crate::collabctl::CollabMsg),
+    I18n(crate::i18nctl::I18nMsg),
     ClearMultiSlides,
     AiFiles,
     AiFilesPicked(Vec<PathBuf>),
@@ -316,6 +336,11 @@ pub enum Msg {
     /// lệnh hỏi đáp / bình chọn của diễn giả (tên, đối số) như điện thoại gửi
     AudCmd(String, serde_json::Value),
     QaExport,
+    CopilotRun,
+    CopilotCancel,
+    CopilotDone(Result<ai::copilot::CopilotResult, String>),
+    CopilotJump(usize),
+    CopilotClear,
     PollQ(String),
     PollOpt(usize, String),
     PollCreate,
@@ -350,6 +375,18 @@ impl App {
             gtk::init().expect("Không khởi động được GTK");
         }
         let dirs = Dirs::detect();
+        let log_file = crate::diag::init(&dirs.data);
+        crate::diag::log("BOOT", &format!(
+            "os={} arch={} data={} ICED_BACKEND={:?} WGPU_BACKEND={:?} ICED_PRESENT_MODE={:?} monitors={:?}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            dirs.data.display(),
+            std::env::var("ICED_BACKEND").ok(),
+            std::env::var("WGPU_BACKEND").ok(),
+            std::env::var("ICED_PRESENT_MODE").ok(),
+            monitors::list(),
+        ));
+        let _ = log_file;
         web::set_cache_dir(dirs.cache.join("webview2"));
         let bin_dir = dirs.data.join("bin");
         let (ai_data, ai_decks) = (dirs.data.clone(), dirs.decks.clone());
@@ -371,6 +408,8 @@ impl App {
         let arg = std::env::args_os().nth(1).map(PathBuf::from);
         let notes_size = prefs.notes_size();
         let notes_ratio = prefs.notes_ratio();
+        let rail_w = prefs.rail_width();
+        let rail_right = prefs.rail_right();
         let deck_left_ratio = prefs.deck_left_ratio();
         let edit_left_ratio = prefs.edit_left_ratio();
         let edit_right_ratio = prefs.edit_right_ratio();
@@ -378,9 +417,10 @@ impl App {
         let mut app = App {
             main, size, dirs, prefs, page: Page::Start, menu: None, side, library: vec![], videos: vec![], confirm_remove: None, spec_open: false,
             deck: None, deck_path: None, current: Arc::new(RwLock::new(None)), idx: 0, thumbs: vec![], showing: None, ppop: None,
-            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
-            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
+            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, rail_w, rail_right, settings_open: false, template_kit: None, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
+            export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), vault: crate::ui::vault::VaultState::default(), collab: crate::collabctl::CollabState::default(), i18n: crate::i18nctl::I18nState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), copilot: Default::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
         };
+        app.vault.installed_kits = ai::brandkit::list_installed_kits(&app.dirs.data);
         app.remote.relay_url = app.prefs.relay_url();
         app.remote.relay_token = app.prefs.relay_token();
         app.refresh_library();
@@ -411,7 +451,10 @@ impl App {
     }
 
     fn save_prefs(&self) {
-        if let Err(e) = self.prefs.save(&self.dirs.data.join("prefs.json")) { eprintln!("Không lưu được thiết lập: {e}") }
+        if let Err(e) = self.prefs.save(&self.dirs.data.join("prefs.json")) {
+            crate::diag::log("ERR", &format!("prefs.save: {e}"));
+            eprintln!("Không lưu được thiết lập: {e}");
+        }
     }
 
     pub fn toast(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), Instant::now())) }
@@ -423,7 +466,7 @@ impl App {
     fn file(&self, i: usize) -> Option<String> { self.deck.as_ref().and_then(|d| d.slides.get(i)).map(|s| s.file.clone()) }
 
     /// Có lớp phủ Iced nào che vùng webview (menu, popup, lưới, hoặc đang kéo splitter) không.
-    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.ai.conn.open || self.spell.open || self.skills.open || self.guide.is_some() || self.drag_split.is_some() }
+    fn covered(&self) -> bool { self.menu.is_some() || self.confirm_remove.is_some() || self.settings_open || self.collab.open || self.i18n.open || self.ai.conn.open || self.ai.pending_send.is_some() || self.spell.open || self.skills.open || (self.vault.open && self.page != Page::Vault) || self.guide.is_some() || self.drag_split.is_some() }
 
     /// Webview mong muốn: (chỗ, cửa sổ, vùng, hiện?, file, tải sẵn, bước, lớp phủ, ô gõ số)
     #[allow(clippy::type_complexity)]
@@ -439,7 +482,7 @@ impl App {
                 let nh = layout::notes_h(h, self.notes_ratio);
                 let enh = layout::edit_notes_h(h, self.notes_ratio);
                 let vis = self.deck.is_some() && self.page == Page::Deck && !self.covered();
-                v.push((Slot::Preview, self.main, layout::deck_preview(w, h, self.side, lw, nh), vis, self.file(self.idx), self.file(self.idx + 1), 0, none(), String::new()));
+                v.push((Slot::Preview, self.main, layout::deck_preview_at(w, h, self.side, lw, nh, self.rail_w, self.rail_right), vis, self.file(self.idx), self.file(self.idx + 1), 0, none(), String::new()));
                 let evis = self.deck.is_some() && self.page == Page::Edit && !self.covered();
                 v.push((Slot::Edit, self.main, layout::edit_view(w, h, self.side, self.ed.right == RightTab::Props, elw, erw, enh), evis, None, None, 0, none(), String::new()));
                 for s in [Slot::Cur, Slot::Next] { v.push((s, self.main, R { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, false, None, None, 0, none(), String::new())) }
@@ -516,10 +559,29 @@ impl App {
                 }
             }
             if bounds.is_none() && visible.is_none() && js.is_empty() { continue }
+            if bounds.is_some() || visible.is_some() || !js.is_empty() {
+                let js_head: Vec<&str> = js.iter().map(|s| s.split('(').next().unwrap_or(s.as_str())).collect();
+                crate::diag::log("WEB", &format!(
+                    "sync slot={slot:?} win={win:?} bounds={:?} vis={visible:?} js={js_head:?}",
+                    bounds.map(|b| (b.x.round() as i32, b.y.round() as i32, b.w.round() as i32, b.h.round() as i32))
+                ));
+            }
             t.push(web::with(win, slot, Msg::Ignore, move |v| {
-                if let Some(r) = bounds { let _ = v.set_bounds(web::rect(r)); }
-                if let Some(b) = visible { let _ = v.set_visible(b); }
-                for s in js { let _ = v.evaluate_script(&s); }
+                if let Some(r) = bounds {
+                    if let Err(e) = v.set_bounds(web::rect(r)) {
+                        crate::diag::log("ERR", &format!("set_bounds slot={slot:?}: {e}"));
+                    }
+                }
+                if let Some(b) = visible {
+                    if let Err(e) = v.set_visible(b) {
+                        crate::diag::log("ERR", &format!("set_visible slot={slot:?} b={b}: {e}"));
+                    }
+                }
+                for s in js {
+                    if let Err(e) = v.evaluate_script(&s) {
+                        crate::diag::log("ERR", &format!("eval slot={slot:?}: {e}"));
+                    }
+                }
             }));
         }
         Task::batch(t)
@@ -546,6 +608,8 @@ impl App {
                 self.thumbs = vec![None; d.slides.len()];
                 self.start_thumbs(&d);
                 self.engage = remotectl::read_engage(&d.root);
+                self.i18n.reset_for_deck();
+                self.i18n.refresh(&d.root, &d.slides);
                 if let Ok(mut g) = web::EDITOR.lock() { *g = None }
                 if let Err(e) = self.ai.deck.inner.open_dir(&d.root) { eprintln!("AI: {e}") }
                 self.ai.refresh();
@@ -553,7 +617,8 @@ impl App {
                 self.ed.notes_file = None;
                 if let Some(srv) = &self.remote.server { srv.set_deck(Some(remotectl::remote_deck(&d))) }
                 self.deck = Some(d);
-                self.deck_path = Some(p);
+                self.deck_path = Some(p.clone());
+                crate::diag::log("DECK", &format!("open ok path={} title={:?} slides={}", p.display(), self.deck.as_ref().map(|x| x.title.as_str()).unwrap_or(""), self.deck.as_ref().map(|x| x.slides.len()).unwrap_or(0)));
                 self.idx = 0;
                 self.multi_slides.clear();
                 self.select_anchor = None;
@@ -601,6 +666,7 @@ impl App {
         match e {
             jobs::Event::Thumb(g, i, b) if g == self.thumb_gen => { if let Some(t) = self.thumbs.get_mut(i) { *t = Some(image::Handle::from_bytes(b)) } }
             jobs::Event::ThumbError(g, e) if g == self.thumb_gen => {
+                crate::diag::log("ERR", &format!("thumb: {e}"));
                 eprintln!("Ảnh thu nhỏ: {e}");
                 if !self.thumb_error_shown { self.thumb_error_shown = true; self.toast(format!("Không làm được ảnh thu nhỏ: {e}")) }
             }
@@ -633,7 +699,7 @@ impl App {
         true
     }
 
-    fn edit_js(&self, js: String) -> Task<Msg> { web::with(self.main, Slot::Edit, Msg::Ignore, move |v| { let _ = v.evaluate_script(&js); }) }
+    pub(crate) fn edit_js(&self, js: String) -> Task<Msg> { web::with(self.main, Slot::Edit, Msg::Ignore, move |v| { let _ = v.evaluate_script(&js); }) }
 
     /// Nạp slide đang chọn vào khung sửa.
     fn edit_load(&mut self, select: &str) -> Task<Msg> {
@@ -702,13 +768,29 @@ impl App {
                 if name == "edit:slides" { if let Some(i) = r["select"].as_u64() { self.idx = i as usize } }
                 self.edit_js(web::call("rpc_reply", &[id.into(), r.to_string().into()]))
             }
-            "edit-loaded" => { Task::none() }
+            "edit-loaded" => crate::collabctl::sync_pins_to_editor(self),
+            "collab-pin-add" => {
+                let x = v["x"].as_f64().unwrap_or(960.0) as f32;
+                let y = v["y"].as_f64().unwrap_or(240.0) as f32;
+                let body = v["body"].as_str().unwrap_or("").to_string();
+                crate::collabctl::handle(self, crate::collabctl::CollabMsg::PinCommentAt { x, y, body })
+            }
+            "collab-pin-resolve" => {
+                let comment_id = v["commentId"].as_str().unwrap_or("").to_string();
+                let resolved = v["resolved"].as_bool().unwrap_or(true);
+                crate::collabctl::handle(self, crate::collabctl::CollabMsg::ResolvePin { comment_id, resolved })
+            }
             "edit-sel" => { self.ed.sel_label = v["label"].as_str().unwrap_or("").to_string(); Task::none() }
             "status" => { self.ed.sel_label = v["text"].as_str().unwrap_or("").to_string(); Task::none() }
             "component-saved" => {
                 self.ed.comps = web::EDITOR.lock().ok().and_then(|g| g.as_ref().map(|e| e.components())).unwrap_or_default();
                 self.toast("Đã lưu thành component (tab Thành phần)");
                 Task::none()
+            }
+            "vault-sel" => {
+                let id = v["id"].as_u64().or_else(|| v["id"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0) as usize;
+                let tag = v["tag"].as_str().unwrap_or("");
+                crate::ui::vault::on_editor_selection(self, id, tag)
             }
             "tab" if v["tab"] == "ai" => self.update(Msg::EditRight(RightTab::Ai)),
             "edit-saved" => { self.ed.saved = Some((format!("✓ Đã lưu vào {}", v["file"].as_str().unwrap_or("")), Instant::now())); Task::none() }
@@ -757,6 +839,7 @@ impl App {
     }
 
     /// Gửi yêu cầu cho trợ lý (ask() của ai.js). `fresh` = tạo bộ slide mới (trang chủ).
+    /// Tích hợp Hybrid Smart Routing & xác nhận khi vượt ngưỡng `aiConfirmThreshold`.
     fn ai_send(&mut self, text: String, fresh: bool) -> Task<Msg> {
         if text.trim().is_empty() && self.ai.files.is_empty() { return Task::none() }
         if self.ai.uploading > 0 { self.toast("Đang tải file lên, chờ một chút"); return Task::none() }
@@ -764,7 +847,34 @@ impl App {
         let any = self.ai.accounts.iter().any(|a| self.ai.conn.usable(a));
         let pending = self.ai.accounts.iter().any(|a| a["status"]["pending"].as_bool().unwrap_or(false));
         if !any && !pending && !self.ai.accounts.is_empty() { return self.update(Msg::Ac(Ac::Open)) }
-        let mut args = serde_json::json!({"text": text.trim(), "accountId": self.ai.account, "files": self.ai.files});
+        let (route, est) = crate::ui::ai::preview_route(self, &text, fresh);
+        let (acc_id, model_override, route_badge, route_reason) = match route {
+            Some(r) => {
+                let badge = r.badge(est.total);
+                (r.account_id, r.model_override, badge, r.reason)
+            }
+            None => (self.ai.account.clone(), None, format!("~{} token", ai::router::format_count(est.total)), "Tài khoản mặc định".into()),
+        };
+        if est.exceeds_threshold {
+            self.ai.pending_send = Some(crate::aictl::PendingSend {
+                text,
+                fresh,
+                account_id: acc_id,
+                model_override,
+                route_badge,
+                route_reason,
+                estimate: est,
+            });
+            return self.sync();
+        }
+        self.ai_send_now(text, fresh, acc_id, model_override)
+    }
+
+    fn ai_send_now(&mut self, text: String, fresh: bool, account_id: String, model_override: Option<String>) -> Task<Msg> {
+        let mut args = serde_json::json!({"text": text.trim(), "accountId": account_id, "files": self.ai.files});
+        if let Some(m) = model_override.filter(|s| !s.is_empty()) {
+            args["model"] = serde_json::json!(m);
+        }
         if !fresh && self.page == Page::Edit && self.ai.auto {
             args["slide"] = serde_json::json!(self.idx);
             if !self.multi_slides.is_empty() {
@@ -785,8 +895,32 @@ impl App {
 
     fn ai_event(&mut self, e: ai::AiEvent) -> Task<Msg> {
         match e {
-            ai::AiEvent::Ui(u) => { if let Some(t) = self.ai.on_ui(&u) { self.toast(t) } Task::none() }
-            ai::AiEvent::Changed(_files) => {
+            ai::AiEvent::Ui(u) => {
+                let mut follow = Vec::new();
+                match &u {
+                    ai::UiEvent::Running { on: true } => {
+                        crate::ui::vault::reset_ai_turn(self);
+                        self.collab.pending_ai_files.clear();
+                    }
+                    ai::UiEvent::Running { on: false } => {
+                        crate::ui::vault::refresh_ai_suggestions(self);
+                    }
+                    _ => {}
+                }
+                if let Some(t) = self.ai.on_ui(&u) { self.toast(t) }
+                match &u {
+                    ai::UiEvent::Running { on: false } => follow.push(crate::collabctl::on_ai_turn_finished(self)),
+                    ai::UiEvent::Brief { .. } => follow.push(crate::collabctl::on_local_brief_changed(self)),
+                    _ => {}
+                }
+                Task::batch(follow)
+            }
+            ai::AiEvent::Changed(files) => {
+                // Nếu đang chạy lượt AI (gồm cả tạo bộ mới bằng create_deck), ghi nhận file để gợi ý HTML/SVG đẹp (0 token)
+                if self.ai.running {
+                    crate::ui::vault::scan_ai_changed(self, &files);
+                    crate::collabctl::record_ai_files(self, &files);
+                }
                 // trợ lý đã sửa file: đọc lại bộ slide, ảnh nhỏ, khung sửa
                 let Some(d) = self.deck.clone() else { return Task::none() };
                 if let Ok(mut g) = web::EDITOR.lock() { if let Some(e) = g.as_mut() { let _ = e.reload(); } }
@@ -845,10 +979,26 @@ impl App {
         serde_json::json!({"qr": qr, "spotlight": spot, "poll": poll, "lang": "vi"}).to_string()
     }
 
+    /// Trạng thái gọn của AI Co-pilot để đồng bộ 2 chiều sang điện thoại diễn giả (không gửi khán giả).
+    fn copilot_snapshot(&self) -> Option<serde_json::Value> {
+        let c = &self.copilot;
+        if !c.running && c.status.is_none() && c.error.is_none() && c.result.is_none() {
+            return None;
+        }
+        Some(serde_json::json!({
+            "running": c.running,
+            "status": c.status,
+            "error": c.error,
+            "result": c.result,
+        }))
+    }
+
     /// Trạng thái gửi cho điện thoại (snapshot() của main.js).
     pub fn snapshot(&self) -> remote::Snapshot {
         let mut s = remote::Snapshot { total: self.deck.as_ref().map(|d| d.slides.len()).unwrap_or(0), audience_qr: self.remote.qr_mode.clone(),
-            qa_open: self.remote.qa_open, reactions_on: self.remote.reactions_on, index: self.idx, ..Default::default() };
+            qa_open: self.remote.qa_open, reactions_on: self.remote.reactions_on, index: self.idx,
+            i18n_open: self.i18n.audience_open, i18n_langs: self.i18n.allowed_lang_options(), i18n_all_langs: self.i18n.all_lang_options(),
+            copilot: self.copilot_snapshot(), ..Default::default() };
         if let Some(sh) = &self.showing {
             let v = &sh.show;
             s.index = v.index;
@@ -873,7 +1023,7 @@ impl App {
         let c = match name {
             "next" => Some(Cmd::Next), "prev" => Some(Cmd::Prev), "first" => Some(Cmd::First), "last" => Some(Cmd::Last),
             "goto" => arg.as_u64().map(|n| Cmd::Goto(n as usize)),
-            "black" => Some(Cmd::Black), "white" => Some(Cmd::White), "replay" => Some(Cmd::Replay),
+            "black" => Some(Cmd::Black), "white" => Some(Cmd::White), "replay" => Some(Cmd::Replay), "clearInk" => Some(Cmd::ClearInk),
             "timerToggle" => Some(Cmd::TimerToggle), "timerReset" => Some(Cmd::TimerReset), "end" => Some(Cmd::End),
             _ => None,
         };
@@ -889,6 +1039,11 @@ impl App {
             "audienceQrCycle" => self.remote.cycle_qr(),
             "qaToggle" => self.remote.qa_open = !self.remote.qa_open,
             "reactionsToggle" => self.remote.reactions_on = !self.remote.reactions_on,
+            "i18nToggle" => self.i18n.audience_open = !self.i18n.audience_open,
+            "i18nAllow" => { if let Some(code) = arg.as_str() { self.i18n.toggle_audience_lang(code); } }
+            "copilotRun" => return self.update(Msg::CopilotRun),
+            "copilotCancel" => return self.update(Msg::CopilotCancel),
+            "copilotClear" => return self.update(Msg::CopilotClear),
             n => { self.remote.apply(n, arg); }
         }
         self.sync()
@@ -942,8 +1097,17 @@ impl App {
             None if self.selftest.is_some() => window::Position::Specific(iced::Point::new(self.size.width + 20.0, 0.0)),
             None => window::Position::Centered,
         };
+        let single = target.is_none();
         let size = Size::new(1280.0, 720.0);
-        let (id, open) = window::open(window::Settings { size, position, decorations: false, exit_on_close_request: false, ..Default::default() });
+        crate::diag::log("SHOW", &format!("start from={from} total={total} single={single} size=({:.0},{:.0}) monitors={}", size.width, size.height, ms.len()));
+        let (id, open) = window::open(window::Settings {
+            size,
+            position,
+            // Mở không viền & chuyển Fullscreen ngay khi AudienceOpened (1 màn hình: nhấn Tab để ẩn/hiện màn diễn giả)
+            decorations: false,
+            exit_on_close_request: false,
+            ..Default::default()
+        });
         self.showing = Some(Showing { show: Show::new(total, from, Instant::now()), audience: id, audience_size: size, audience_ready: false, typed_at: None, audience_hidden: false });
         self.ppop = None;
         Task::batch([open.then(|id| measure(id, Msg::AudienceOpened(id))), self.sync()])
@@ -953,6 +1117,11 @@ impl App {
         let Some(s) = self.showing.take() else { return Task::none() };
         self.idx = s.show.index;
         self.ppop = None;
+        if let Some(c) = self.copilot.cancel.take() {
+            c.cancel();
+        }
+        self.copilot.running = false;
+        self.copilot.status = None;
         web::drop_slot(Slot::Audience);
         self.views.remove(&Slot::Audience);
         // đóng ở vòng sau, khi GTK đã gỡ xong webview con; rồi vào ngay trình sửa tại slide đang chiếu (endShow)
@@ -970,10 +1139,16 @@ impl App {
         if s.show.swapped != was_swapped {
             let id = s.audience;
             if single {
-                // một màn hình: Tab ẩn/hiện cửa sổ chiếu để xem màn người trình bày
+                // một màn hình: Tab ẩn/hiện cửa sổ khán giả toàn màn hình để xem màn người trình bày
                 s.audience_hidden = !s.audience_hidden;
-                if s.audience_hidden { t.push(window::minimize(id, true)); t.push(window::gain_focus(self.main)); }
-                else { t.push(window::minimize(id, false)); t.push(window::set_mode(id, window::Mode::Fullscreen)); t.push(window::gain_focus(id)); }
+                if s.audience_hidden {
+                    t.push(window::minimize(id, true));
+                    t.push(window::gain_focus(self.main));
+                } else {
+                    t.push(window::minimize(id, false));
+                    t.push(window::set_mode(id, window::Mode::Fullscreen));
+                    t.push(window::gain_focus(id));
+                }
             } else {
                 self.prefs.set_swapped(!self.prefs.swapped());
                 self.save_prefs();
@@ -1036,6 +1211,11 @@ impl App {
         if self.guide.is_some() {
             return match name { "ArrowRight" => self.update(Msg::Guide(Guide::Go(1))), "ArrowLeft" => self.update(Msg::Guide(Guide::Go(-1))), "Escape" => self.update(Msg::Guide(Guide::Close)), _ => Task::none() };
         }
+        if name == "Escape" && self.ai.pending_send.is_some() { return self.update(Msg::AiCancelSend) }
+        if name == "Escape" && self.settings_open { self.settings_open = false; return self.sync() }
+        if name == "Escape" && self.collab.open { return self.update(Msg::Collab(crate::collabctl::CollabMsg::Close)) }
+        if name == "Escape" && self.i18n.open { return self.update(Msg::I18n(crate::i18nctl::I18nMsg::Close)) }
+        if name == "Escape" && self.vault.open { return self.update(Msg::Vault(crate::ui::vault::VaultMsg::Close)) }
         if name == "Escape" && self.skills.open { return self.update(Msg::Skill(crate::ui::skills::SkillMsg::Close)) }
         if name == "Escape" && self.spell.open { return self.update(Msg::Spell(crate::ui::diff_review::SpellMsg::Close)) }
         if name == "Escape" && self.ai.conn.open { return self.update(Msg::Ac(Ac::Close)) }
@@ -1063,10 +1243,19 @@ impl App {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(s) else { return Task::none() };
         if slot == Slot::Edit { return self.edit_msg(&v) }
         match v["kind"].as_str() {
+            Some("jserr") => {
+                crate::diag::log("JSERR", &format!("slot={slot:?} msg={} src={} line={}", v["msg"].as_str().unwrap_or(""), v["src"].as_str().unwrap_or(""), v["line"].as_u64().unwrap_or(0)));
+                Task::none()
+            }
             Some("stage-ready") => {
+                crate::diag::log("WEB", &format!("stage-ready slot={slot:?}"));
                 let st = self.views.entry(slot).or_default();
                 *st = ViewSt { ready: true, rect: st.rect, visible: st.visible, ..Default::default() };
                 self.sync()
+            }
+            Some("shown") => {
+                crate::diag::log("WEB", &format!("shown slot={slot:?} file={} ms={}", v["file"].as_str().unwrap_or(""), v["ms"].as_f64().unwrap_or(0.0)));
+                Task::none()
             }
             Some("key") => self.key(v["key"].as_str().unwrap_or(""), v["mods"].as_bool().unwrap_or(false)),
             Some("steps") if slot == Slot::Audience => self.show_cmd(Cmd::StepTotal(v["n"].as_u64().unwrap_or(0) as u32)),
@@ -1115,23 +1304,40 @@ impl App {
 
     pub fn update(&mut self, m: Msg) -> Task<Msg> {
         match m {
-            Msg::MainOpened => { self.main_ready = true; self.sync() }
+            Msg::MainOpened => {
+                crate::diag::log("WIN", &format!("MainOpened id={:?} size=({:.0},{:.0}) scale={:?}", self.main, self.size.width, self.size.height, self.scales.get(&self.main)));
+                self.main_ready = true;
+                self.sync()
+            }
             Msg::Scale(id, k, size) => {
+                crate::diag::log("WIN", &format!("Scale id={id:?} k={k} size=({:.0},{:.0})", size.width, size.height));
                 self.scales.insert(id, k);
                 if id == self.main { self.size = size } else if let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) { s.audience_size = size }
                 self.sync()
             }
-            Msg::Resized(id, size) if id == self.main => { self.size = size; self.sync() }
+            Msg::Resized(id, size) if id == self.main => {
+                crate::diag::log("WIN", &format!("Resized main size=({:.0},{:.0})", size.width, size.height));
+                if size.width < 1.0 || size.height < 1.0 { return Task::none() }
+                self.size = size;
+                self.sync()
+            }
             Msg::Resized(id, size) => {
+                crate::diag::log("WIN", &format!("Resized other id={id:?} size=({:.0},{:.0})", size.width, size.height));
+                if size.width < 1.0 || size.height < 1.0 { return Task::none() }
                 if let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) { s.audience_size = size; }
                 self.sync()
             }
             Msg::AudienceOpened(id) => {
                 let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) else { return Task::none() };
                 s.audience_ready = true;
+                let single = monitors::list().len() < 2;
+                crate::diag::log("WIN", &format!("AudienceOpened id={id:?} single={single} size=({:.0},{:.0})", s.audience_size.width, s.audience_size.height));
                 // màn ảo khi tự kiểm tra không có trình quản lý cửa sổ: toàn màn hình sẽ kéo cửa sổ về góc
-                let full = if self.selftest.is_some() { Task::none() } else { window::set_mode(id, window::Mode::Fullscreen) };
-                Task::batch([full, window::gain_focus(id), self.sync()])
+                if self.selftest.is_some() {
+                    Task::batch([window::gain_focus(id), self.sync()])
+                } else {
+                    Task::batch([window::set_mode(id, window::Mode::Fullscreen), window::gain_focus(id), self.sync()])
+                }
             }
             Msg::Win(w) => match w {
                 WinAct::Drag => window::drag(self.main),
@@ -1141,7 +1347,7 @@ impl App {
                 // đang trình chiếu: nút đóng kết thúc buổi chiếu; còn lại: thoát app
                 WinAct::Close => if self.showing.is_some() { self.end_show() } else { self.update(Msg::CloseRequested(self.main)) },
             },
-            Msg::CloseRequested(id) if id == self.main => { web::drop_all(); iced::exit() }
+            Msg::CloseRequested(id) if id == self.main => { self.collab.close_ws(); web::drop_all(); iced::exit() }
             Msg::CloseRequested(id) => if self.showing.as_ref().is_some_and(|s| s.audience == id) { self.end_show() } else { window::close(id) },
             Msg::CloseAudience(id) => window::close(id),
             Msg::Ignore => Task::none(),
@@ -1159,8 +1365,16 @@ impl App {
             Msg::Page(p) => {
                 if p == Page::Deck && self.deck.is_none() { return Task::none() }
                 if self.page == Page::Edit { self.save_notes() }
+                crate::diag::log("PAGE", &format!("{:?} -> {p:?}", self.page));
                 self.page = p; self.menu = None; self.confirm_remove = None;
-                if p != Page::Deck { self.refresh_library() }
+                if p == Page::Vault {
+                    self.vault.open = false;
+                    self.vault.refresh(&self.dirs.data);
+                    self.vault.installed_kits = ai::brandkit::list_installed_kits(&self.dirs.data);
+                    self.skills.list = self.ai.svc.library().list();
+                } else if p != Page::Deck {
+                    self.refresh_library()
+                }
                 self.sync()
             }
             Msg::Menu(m) => { self.menu = if self.menu == m { None } else { m }; self.sync() }
@@ -1170,6 +1384,70 @@ impl App {
                 self.save_prefs();
                 self.menu = None;
                 self.sync()
+            }
+            Msg::SettingsOpen(on) => {
+                crate::diag::log("UI", &format!("settings_open={on}"));
+                self.menu = None;
+                self.settings_open = on;
+                self.sync()
+            }
+            Msg::OpenLog => {
+                if let Some(p) = crate::diag::log_path() {
+                    if let Err(e) = open::that_detached(&p) {
+                        self.toast(format!("Không mở được log: {e}"));
+                    } else {
+                        self.toast(format!("Đã mở log: {}", p.display()));
+                    }
+                }
+                Task::none()
+            }
+            Msg::SetRailSide(right) => {
+                self.rail_right = right;
+                self.prefs.set_rail_right(right);
+                self.save_prefs();
+                self.sync()
+            }
+            Msg::SetRailWidth(w) => {
+                self.rail_w = w.clamp(layout::RAIL_MIN, layout::RAIL_MAX);
+                self.prefs.set_rail_width(self.rail_w);
+                self.save_prefs();
+                self.sync()
+            }
+            Msg::PickTemplateKit(id) => {
+                self.template_kit = id;
+                Task::none()
+            }
+            Msg::NewFromTemplate(tpl_id) => {
+                let palette = self.template_kit.as_deref().and_then(|kid| {
+                    self.vault
+                        .installed_kits
+                        .iter()
+                        .find(|k| k.manifest.id == kid)
+                        .map(|k| {
+                            let fallback = deck::templates::TEMPLATES.iter().find(|t| t.id == tpl_id).map(|t| t.accent_hex).unwrap_or("#d35230");
+                            deck::templates::palette_from_brand(&k.manifest.colors, &k.manifest.fonts, fallback)
+                        })
+                });
+                match deck::templates::create_deck_from_template(&self.dirs.decks, &tpl_id, None, palette) {
+                    Ok(dir) => {
+                        self.refresh_library();
+                        Task::batch([self.open(dir), Task::done(Msg::EditOpen)])
+                    }
+                    Err(e) => {
+                        self.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            Msg::PlaceComp(id, name) => {
+                let js = web::call(
+                    "edit_cmd",
+                    &[
+                        "beginPlace".into(),
+                        serde_json::json!({"kind": "comp", "id": id, "label": name}).to_string().into(),
+                    ],
+                );
+                self.edit_js(js)
             }
             Msg::ToggleSide => { self.side = !self.side; self.prefs.set_bool("noSide", !self.side); self.save_prefs(); self.sync() }
             Msg::PickFolder => { self.menu = None; Task::batch([self.sync(), Task::perform(async { rfd::AsyncFileDialog::new().set_title("Mở thư mục bộ slide").pick_folder().await.map(|h| h.path().to_path_buf()) }, Msg::Picked)]) }
@@ -1284,6 +1562,7 @@ impl App {
             Msg::Show(c) => self.show_cmd(c),
             Msg::PPop(p) => {
                 self.ppop = if self.ppop == p { None } else { p };
+                crate::diag::log("UI", &format!("ppop={:?}", self.ppop));
                 let start = if self.ppop == Some(PPop::Remote) { self.remote_start() } else { Task::none() };
                 Task::batch([start, self.sync()])
             }
@@ -1300,8 +1579,13 @@ impl App {
                 if let Some(kind) = self.drag_split {
                     let (w, h) = (self.size.width.max(1.0), self.size.height.max(1.0));
                     match kind {
+                        DragSplit::Rail => {
+                            let raw = if self.rail_right { w - pt.x } else { pt.x };
+                            self.rail_w = raw.clamp(layout::RAIL_MIN, layout::RAIL_MAX);
+                        }
                         DragSplit::DeckLeft => {
-                            self.deck_left_ratio = ((pt.x - layout::RAIL) / w).clamp(layout::MIN_DECK_LEFT_RATIO, layout::MAX_DECK_LEFT_RATIO);
+                            let rail_off = if self.rail_right { 0.0 } else { self.rail_w };
+                            self.deck_left_ratio = ((pt.x - rail_off) / w).clamp(layout::MIN_DECK_LEFT_RATIO, layout::MAX_DECK_LEFT_RATIO);
                         }
                         DragSplit::EditLeft => {
                             self.edit_left_ratio = (pt.x / w).clamp(layout::MIN_EDIT_LEFT_RATIO, layout::MAX_EDIT_LEFT_RATIO);
@@ -1326,6 +1610,7 @@ impl App {
             Msg::MouseUp => {
                 self.spell.drag_pick = None;
                 if self.drag_split.take().is_some() {
+                    self.prefs.set_rail_width(self.rail_w);
                     self.prefs.set_notes_ratio(self.notes_ratio);
                     self.prefs.set_deck_left_ratio(self.deck_left_ratio);
                     self.prefs.set_edit_left_ratio(self.edit_left_ratio);
@@ -1403,9 +1688,20 @@ impl App {
                 if self.ai.running && t.trim().is_empty() && self.ai.files.is_empty() { self.ai.svc.stop(); return Task::none() }
                 self.ai_send(t, false)
             }
+            Msg::AiConfirmSend => {
+                let Some(p) = self.ai.pending_send.take() else { return Task::none() };
+                Task::batch([self.sync(), self.ai_send_now(p.text, p.fresh, p.account_id, p.model_override)])
+            }
+            Msg::AiCancelSend => {
+                self.ai.pending_send = None;
+                self.sync()
+            }
             Msg::AiQuick(q) => { self.ai.auto = true; self.ai_send(q, false) }
             Msg::Spell(m) => crate::ui::diff_review::update(self, m),
             Msg::Skill(m) => crate::ui::skills::update(self, m),
+            Msg::Vault(m) => crate::ui::vault::update(self, m),
+            Msg::Collab(m) => crate::collabctl::handle(self, m),
+            Msg::I18n(m) => crate::i18nctl::handle(self, m),
             Msg::ClearMultiSlides => { self.multi_slides.clear(); Task::none() }
             Msg::AiFiles => Task::perform(async {
                 rfd::AsyncFileDialog::new().set_title("Đính kèm").add_filter("Tài liệu, ảnh", &["pdf", "docx", "pptx", "xlsx", "txt", "md", "csv", "png", "jpg", "jpeg", "webp", "gif"])
@@ -1578,6 +1874,7 @@ impl App {
             }
             Msg::RemoteStarted(Ok(Srv(srv))) => {
                 self.remote.starting = false;
+                srv.set_translator(Some(crate::i18nctl::make_translator()));
                 if let Some(d) = &self.deck { srv.set_deck(Some(remotectl::remote_deck(d))) }
                 self.remote.info = srv.info();
                 self.remote.server = Some(srv);
@@ -1694,6 +1991,103 @@ impl App {
                     } else { Ok(()) }
                 }, |r| match r { Ok(()) => Msg::Ignore, Err(e) => Msg::Toast(format!("Không lưu được: {e}")) })
             }
+            Msg::CopilotRun => {
+                if self.copilot.running {
+                    return Task::none();
+                }
+                let all_qa = self.remote.qa();
+                if all_qa.is_empty() {
+                    self.copilot.error = Some("Chưa có câu hỏi nào từ khán giả để gợi ý.".into());
+                    self.copilot.status = None;
+                    return self.sync();
+                }
+                let unanswered: Vec<_> = all_qa.iter().filter(|q| !q.answered).cloned().collect();
+                let (picked, unanswered_only) = if !unanswered.is_empty() {
+                    (unanswered, true)
+                } else {
+                    (all_qa, false)
+                };
+                let qa_in: Vec<ai::copilot::QaInput> = picked
+                    .into_iter()
+                    .map(|q| ai::copilot::QaInput { id: q.id, author: q.author, text: q.text, slide: q.slide })
+                    .collect();
+                let notes: Vec<ai::copilot::SlideNote> = self
+                    .deck
+                    .as_ref()
+                    .map(|d| {
+                        d.slides
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| ai::copilot::SlideNote {
+                                slide: i + 1,
+                                title: s.title.clone(),
+                                notes: s.notes.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rp = ai::router::RouterPrefs {
+                    slot_strong: self.prefs.ai_slot_strong(),
+                    slot_fast: self.prefs.ai_slot_fast(),
+                    auto_route: self.prefs.ai_auto_route(),
+                    low_spec_mode: self.prefs.low_spec_mode(),
+                    confirm_threshold: self.prefs.ai_confirm_threshold(),
+                };
+                let avail: HashMap<String, Vec<String>> = self
+                    .ai
+                    .conn
+                    .models
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.iter().map(|(mid, _)| mid.clone()).collect()))
+                    .collect();
+                let pref_acc = (!self.ai.account.is_empty()).then(|| self.ai.account.clone());
+                let cancel = ai::CancellationToken::new();
+                self.copilot.running = true;
+                self.copilot.error = None;
+                self.copilot.status = Some(format!("Đang gom {} câu hỏi & đối chiếu ghi chú bằng AI nhanh…", qa_in.len()));
+                self.copilot.cancel = Some(cancel.clone());
+                let svc = self.ai.svc.clone();
+                let run_task = Task::perform(
+                    async move { svc.suggest_qa(&rp, pref_acc.as_deref(), &avail, qa_in, notes, unanswered_only, cancel).await },
+                    Msg::CopilotDone,
+                );
+                Task::batch([run_task, self.sync()])
+            }
+            Msg::CopilotCancel => {
+                if let Some(c) = self.copilot.cancel.take() {
+                    c.cancel();
+                }
+                self.copilot.running = false;
+                self.copilot.status = Some("Đã dừng gợi ý Q&A.".into());
+                self.sync()
+            }
+            Msg::CopilotDone(res) => {
+                self.copilot.running = false;
+                self.copilot.cancel = None;
+                match res {
+                    Ok(cr) => {
+                        self.copilot.status = None;
+                        self.copilot.error = None;
+                        self.copilot.result = Some(cr);
+                    }
+                    Err(e) => {
+                        self.copilot.status = None;
+                        self.copilot.error = Some(e);
+                    }
+                }
+                self.sync()
+            }
+            Msg::CopilotJump(slide_num) => {
+                self.ppop = None;
+                let idx = slide_num.saturating_sub(1);
+                self.show_cmd(Cmd::Goto(idx))
+            }
+            Msg::CopilotClear => {
+                self.copilot.result = None;
+                self.copilot.error = None;
+                self.copilot.status = None;
+                self.sync()
+            }
             Msg::PollQ(s) => { self.remote.poll_q = s; Task::none() }
             Msg::PollOpt(i, s) => { if i < 4 { self.remote.poll_opts[i] = s } Task::none() }
             Msg::PollCreate => {
@@ -1737,6 +2131,7 @@ impl App {
         }
         t.push(self.ac_poll());
         self.gamma_poll();
+        t.push(crate::collabctl::tick(self));
         crate::ui::diff_review::tick_status(self);
         if self.ed.notes_at.is_some_and(|at| at.elapsed() > Duration::from_millis(800)) { self.save_notes() }
         if self.ed.saved.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) { self.ed.saved = None }

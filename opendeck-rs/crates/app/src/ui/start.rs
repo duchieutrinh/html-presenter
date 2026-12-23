@@ -179,8 +179,56 @@ fn slides(a: &App) -> Element<'_, Msg> {
         button(text("chọn thư mục…").size(14).font(MEDIUM).color(pl.acc)).padding(0).style(|_, _| button::Style::default()).on_press(Msg::PickFolder),
         text("·").size(14).color(pl.muted2),
         button(text("chọn file (.zip/.pptx)…").size(14).font(MEDIUM).color(pl.acc)).padding(0).style(|_, _| button::Style::default()).on_press(Msg::PickFile),
-    ].spacing(6).align_y(Alignment::Center).wrap()).center_x(Length::Fill).padding([24, 16]));
-    col = col.push(Space::new().height(16)).push(text("Bộ slide của tôi").size(14).font(SEMI).color(pl.ink)).push(Space::new().height(10));
+    ].spacing(6).align_y(Alignment::Center).wrap()).center_x(Length::Fill).padding([20, 16]));
+
+    // Tạo nhanh từ bộ mẫu chuẩn (0 token, không cần nhập prompt)
+    let mut tpl_head = row![
+        text("Tạo nhanh từ mẫu chuẩn (0 token)").size(14).font(SEMI).color(pl.ink),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if !a.vault.installed_kits.is_empty() {
+        tpl_head = tpl_head.push(text("Áp màu:").size(12).color(pl.muted));
+        let none_on = a.template_kit.is_none();
+        tpl_head = tpl_head.push(
+            button(text("Mặc định").size(11.5).font(if none_on { BOLD } else { MEDIUM }).color(if none_on { pl.acc } else { pl.muted }))
+                .padding([3, 8])
+                .style(if none_on { rail_on } else { outline })
+                .on_press(Msg::PickTemplateKit(None)),
+        );
+        for k in a.vault.installed_kits.iter().take(4) {
+            let on = a.template_kit.as_deref() == Some(k.manifest.id.as_str());
+            let kid = k.manifest.id.clone();
+            tpl_head = tpl_head.push(
+                button(text(k.manifest.name.as_str()).size(11.5).font(if on { BOLD } else { MEDIUM }).color(if on { pl.acc } else { pl.muted }))
+                    .padding([3, 8])
+                    .style(if on { rail_on } else { outline })
+                    .on_press(Msg::PickTemplateKit(Some(kid))),
+            );
+        }
+    }
+    let mut tpl_row = Row::new().spacing(8);
+    for meta in deck::templates::TEMPLATES {
+        let tid = meta.id.to_string();
+        let acc = parse_hex(meta.accent_hex);
+        let card = column![
+            row![
+                container(Space::new()).width(18).height(5).style(panel(acc, 3.0, None)),
+                Space::new().width(Length::Fill),
+                text(format!("{} slide", meta.slide_count)).size(10.5).color(pl.muted2),
+            ]
+            .align_y(Alignment::Center),
+            text(meta.name).size(13).font(SEMI).color(pl.ink),
+            text(meta.subtitle).size(11).color(pl.muted2).line_height(1.3),
+        ]
+        .spacing(5)
+        .width(150);
+        tpl_row = tpl_row.push(button(card).padding([10, 12]).style(small).on_press(Msg::NewFromTemplate(tid)));
+    }
+    col = col.push(tpl_head).push(Space::new().height(8)).push(tpl_row.wrap()).push(Space::new().height(20));
+
+    col = col.push(text("Bộ slide của tôi").size(14).font(SEMI).color(pl.ink)).push(Space::new().height(10));
     if a.library.is_empty() {
         col = col.push(container(text("Chưa có bộ slide nào. Mở một gói slide hoặc nhờ AI tạo.").size(14).color(pl.muted2)).padding(16).width(Length::Fill).style(panel(pl.surface, 14.0, Some(pl.line))));
     } else {
@@ -202,6 +250,16 @@ fn slides(a: &App) -> Element<'_, Msg> {
         ].spacing(10).padding([10, 0]));
     }
     col.into()
+}
+
+fn parse_hex(raw: &str) -> iced::Color {
+    let h = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if h.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (u8::from_str_radix(&h[0..2], 16), u8::from_str_radix(&h[2..4], 16), u8::from_str_radix(&h[4..6], 16)) {
+            return iced::Color::from_rgb8(r, g, b);
+        }
+    }
+    rgb(0xd35230)
 }
 
 fn duration(s: f64) -> String { let s = s.round() as u64; format!("{}:{:02}", s / 60, s % 60) }
@@ -247,7 +305,7 @@ fn videos(a: &App) -> Element<'_, Msg> {
     if a.videos.is_empty() {
         col = col.push(container(text("Chưa có video nào. Mở một bộ slide rồi bấm “Tạo video”.").size(14).color(pl.muted2)).padding(24).width(Length::Fill).style(panel(pl.surface, 14.0, Some(pl.line))));
     } else {
-        let avail = (a.size.width - crate::layout::RAIL - 48.0).min(960.0);
+        let avail = (a.size.width - a.rail_w - 48.0).min(960.0);
         let cols = (((avail + 18.0) / (270.0 + 18.0)).floor() as usize).max(1);
         let mut grid = Column::new().spacing(18);
         for ch in a.videos.chunks(cols) {

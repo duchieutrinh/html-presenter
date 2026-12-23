@@ -3,7 +3,7 @@
 
 use super::style::*;
 use crate::app::{Ac, App, Msg};
-use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, text, text_input, Column, Row, Space};
+use iced::widget::{button, checkbox, column, container, mouse_area, pick_list, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Border, Color, Element, Length};
 use serde_json::Value;
 
@@ -75,7 +75,7 @@ struct Opt { id: String, label: String }
 impl std::fmt::Display for Opt { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.label) } }
 
 fn styled_pick<'a>(opts: Vec<Opt>, sel: Option<Opt>, on: impl Fn(Opt) -> Msg + 'a) -> Element<'a, Msg> {
-    pick_list(opts, sel, on).text_size(13.5).padding([6, 10]).style(|t, st| {
+    pick_list(opts, sel, on).text_size(13.5).padding([6, 10]).menu_style(menu_style).style(|t, st| {
         let p = pal();
         let mut x = pick_list::default(t, st);
         x.background = p.surface2.into();
@@ -84,6 +84,92 @@ fn styled_pick<'a>(opts: Vec<Opt>, sel: Option<Opt>, on: impl Fn(Opt) -> Msg + '
         x.handle_color = p.muted;
         x
     }).into()
+}
+
+/// Thẻ cấu hình Hybrid Smart Routing (2 slot thủ công + tự định tuyến + chế độ máy yếu + ngưỡng token).
+fn router_box(a: &App) -> Element<'_, Msg> {
+    let pl = pal();
+    let auto_on = a.prefs.ai_auto_route();
+    let low_spec = a.prefs.low_spec_mode();
+    let strong_cur = a.prefs.ai_slot_strong().unwrap_or_default();
+    let fast_cur = a.prefs.ai_slot_fast().unwrap_or_default();
+    let thr_val = if a.ai.threshold_in.is_empty() {
+        a.prefs.ai_confirm_threshold().to_string()
+    } else {
+        a.ai.threshold_in.clone()
+    };
+
+    let mut slot_opts = vec![Opt { id: String::new(), label: "Tự động chọn theo tác vụ".into() }];
+    for x in &a.ai.accounts {
+        if !x["status"]["loggedIn"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let id = x["id"].as_str().unwrap_or("").to_string();
+        let lbl = x["label"].as_str().unwrap_or(&id).to_string();
+        let cur_m = x["model"].as_str().filter(|m| !m.is_empty());
+        let acc_lbl = match cur_m {
+            Some(m) => format!("{lbl} ({m})"),
+            None => lbl.clone(),
+        };
+        slot_opts.push(Opt { id: id.clone(), label: acc_lbl });
+        if let Some(models) = a.ai.conn.models.get(&id) {
+            for (mid, mname) in models.iter().take(6) {
+                slot_opts.push(Opt {
+                    id: format!("{id}::{mid}"),
+                    label: format!("{lbl} · {mname}"),
+                });
+            }
+        }
+    }
+    if !strong_cur.is_empty() && !slot_opts.iter().any(|o| o.id == strong_cur) {
+        slot_opts.push(Opt { id: strong_cur.clone(), label: strong_cur.clone() });
+    }
+    if !fast_cur.is_empty() && !slot_opts.iter().any(|o| o.id == fast_cur) {
+        slot_opts.push(Opt { id: fast_cur.clone(), label: fast_cur.clone() });
+    }
+    let strong_sel = slot_opts.iter().find(|o| o.id == strong_cur).cloned();
+    let fast_sel = slot_opts.iter().find(|o| o.id == fast_cur).cloned();
+
+    let col = column![
+        text("Định tuyến thông minh & Đồng hồ token").size(15.5).font(SEMI).color(pl.ink),
+        text("Không đặt 2 slot thì app tự chọn model rẻ nhất cho tác vụ nhẹ và tự nâng model mạnh trong cùng họ API Key cho thiết kế.").size(12.5).color(pl.muted),
+        row![
+            checkbox(auto_on).label("Tự động định tuyến theo tác vụ").text_size(13.5).on_toggle(|v| Msg::Ac(Ac::AutoRoute(v))),
+            Space::new().width(Length::Fill),
+            checkbox(low_spec).label("Chế độ máy yếu (bỏ qua Ollama)").text_size(13.0).on_toggle(|v| Msg::Ac(Ac::LowSpec(v))),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+        row![
+            column![
+                text("Slot Model Mạnh (Thiết kế / Tạo bài)").size(12.0).color(pl.muted),
+                styled_pick(slot_opts.clone(), strong_sel, |o: Opt| Msg::Ac(Ac::SlotStrong(o.id))),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(1)),
+            column![
+                text("Slot Model Nhanh/Rẻ (Chính tả / Sửa ngắn)").size(12.0).color(pl.muted),
+                styled_pick(slot_opts, fast_sel, |o: Opt| Msg::Ac(Ac::SlotFast(o.id))),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(1)),
+        ]
+        .spacing(10),
+        row![
+            text("Hỏi xác nhận khi ước tính vượt:").size(13.0).color(pl.muted),
+            text_input("8000", &thr_val)
+                .on_input(|s| Msg::Ac(Ac::ConfirmThreshold(s)))
+                .padding([6, 10])
+                .size(13.0)
+                .width(96)
+                .style(input),
+            text("token (mặc định 8,000)").size(12.5).color(pl.muted2),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+    container(col).padding([14, 16]).width(Length::Fill).style(panel(pl.surface2, 14.0, Some(pl.line))).into()
 }
 
 fn item<'a>(a: &'a App, x: &'a Value) -> Element<'a, Msg> {
@@ -277,6 +363,7 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     let mut list = Column::new().spacing(10);
     if c.loaded || !a.ai.accounts.is_empty() { for x in &a.ai.accounts { list = list.push(item(a, x)) } }
     else { list = list.push(text("Đang kiểm tra các tài khoản trên máy…").size(14).color(pl.muted)) }
+    list = list.push(router_box(a));
     list = list.push(gamma_box(a));
     let foot = container(if ok { b("Xong", true, Some(Msg::Ac(Ac::Close))) } else { link("Để sau", false, Msg::Ac(Ac::Close)) }).width(Length::Fill).align_x(Alignment::End);
     let body = column![top, list, foot].spacing(18);

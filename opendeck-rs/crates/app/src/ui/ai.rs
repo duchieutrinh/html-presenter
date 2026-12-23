@@ -20,8 +20,8 @@ const QUICK: [(&str, &str); 4] = [
 pub struct Opt { pub id: String, pub label: String }
 impl std::fmt::Display for Opt { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.label) } }
 
-fn tip<'a>(w: impl Into<Element<'a, Msg>>, t: &'a str) -> Element<'a, Msg> {
-    tooltip(w, container(text(t).size(12)).padding([3, 7]).style(tip_box()), tooltip::Position::Top).into()
+fn tip<'a>(w: impl Into<Element<'a, Msg>>, t: impl Into<String>) -> Element<'a, Msg> {
+    tooltip(w, container(text(t.into()).size(12)).padding([3, 7]).style(tip_box()), tooltip::Position::Top).into()
 }
 
 fn ib<'a>(src: &'static str, t: &'a str, m: Option<Msg>) -> Element<'a, Msg> {
@@ -377,6 +377,10 @@ fn input_box(a: &App) -> Element<'_, Msg> {
             .padding([3, 9])
             .style(if ai.picked_skills.is_empty() { chip_style } else { rail_on })
             .on_press(Msg::Skill(crate::ui::skills::SkillMsg::Open)),
+        button(text("Kho").size(11.5).font(SEMI).color(p.muted))
+            .padding([3, 9])
+            .style(chip_style)
+            .on_press(Msg::Vault(crate::ui::vault::VaultMsg::Open)),
         Space::new().width(Length::Fill),
         ib(ic::AIGEAR, "Cài đặt tài khoản AI", Some(Msg::Ac(crate::app::Ac::Open))),
         ib(ic::AIFRESH, "Cuộc trò chuyện mới (cuộc cũ vẫn được giữ)", Some(Msg::AiChatNew)),
@@ -409,8 +413,41 @@ fn input_box(a: &App) -> Element<'_, Msg> {
         .style(panel(p.surface, 8.0, Some(p.line))),
         tip(go, if stop { "Dừng (Esc)" } else if ai.running { "Gửi tiếp: chờ trợ lý làm xong lượt này rồi gửi (Enter)" } else { "Gửi (Enter)" }),
     ].spacing(6).align_y(Alignment::Center);
+    let (route_opt, tok_est) = preview_route(a, &cur_txt, false);
+    let badge_lbl = match &route_opt {
+        Some(r) => format!("{}{}", r.badge(tok_est.total), if tok_est.exceeds_threshold { " ⚠" } else { "" }),
+        None => format!("~{} token{}", ai::router::format_count(tok_est.total), if tok_est.exceeds_threshold { " ⚠" } else { "" }),
+    };
+    let badge_tip = match &route_opt {
+        Some(r) => format!("{} · {} (bấm để chỉnh 2 slot / ngưỡng token)", r.reason, if tok_est.exceeds_threshold { "vượt ngưỡng cảnh báo" } else { "ước tính offline" }),
+        None => "Ước tính token offline (bấm để cấu hình tài khoản & định tuyến)".to_string(),
+    };
+    let over = tok_est.exceeds_threshold;
+    let route_badge = tip(
+        button(text(badge_lbl).size(11.0).font(SEMI).color(if over { p.danger } else { p.muted }))
+            .padding([3, 8])
+            .style(move |_, st| {
+                let pp = pal();
+                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(if over { pp.danger_bg } else if hov { pp.hov } else { pp.surface }.into()),
+                    text_color: if over { pp.danger } else { pp.muted },
+                    border: Border { color: if over { pp.danger_line } else { pp.line }, width: 1.0, radius: 999.0.into() },
+                    ..Default::default()
+                }
+            })
+            .on_press(Msg::Ac(crate::app::Ac::Open)),
+        badge_tip,
+    );
+    let route_row = row![
+        route_badge,
+        Space::new().width(Length::Fill),
+        text(if a.prefs.ai_auto_route() { "Tự định tuyến" } else { "Chọn tay" }).size(10.5).color(p.muted2),
+    ]
+    .align_y(Alignment::Center);
     c = c.push(container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)));
     c = c.push(tool_row);
+    c = c.push(route_row);
     c = c.push(model_row);
     container(container(c).padding(9).style(panel(p.surface2, 11.0, Some(p.line2)))).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 10.0, left: 10.0 }).into()
 }
@@ -466,12 +503,197 @@ fn slash_query(t: &str) -> Option<&str> {
     None
 }
 
+/// Thanh gợi ý gọn (không làm phiền) khi lượt AI vừa tạo/sửa xuất hiện khối HTML đẹp hoặc SVG mới.
+fn vault_ai_banner(a: &App) -> Option<Element<'_, Msg>> {
+    let n = a.vault.ai_banner_count();
+    if n == 0 || a.vault.ai_banner_dismissed {
+        return None;
+    }
+    let p = pal();
+    Some(
+        container(
+            row![
+                text(format!("Phát hiện {n} khối HTML / SVG đẹp từ AI")).size(11.5).font(SEMI).color(p.ink).width(Length::Fill),
+                button(text("Chọn lưu Kho").size(11.0).font(SEMI).color(p.acc))
+                    .padding([3, 8])
+                    .style(outline)
+                    .on_press(Msg::Vault(crate::ui::vault::VaultMsg::OpenSuggest(crate::ui::vault::SuggestSource::AiTurn))),
+                button(text("×").size(12.5).color(p.muted2))
+                    .padding([1, 5])
+                    .style(flat)
+                    .on_press(Msg::Vault(crate::ui::vault::VaultMsg::DismissAiBanner)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(panel(p.acc_soft, 8.0, Some(p.acc)))
+        .into(),
+    )
+}
+
+/// Tính nhanh quyết định định tuyến & ước tính token offline (không gọi mạng, không đọc toàn bộ file).
+pub fn preview_route(a: &App, prompt: &str, fresh: bool) -> (Option<ai::router::RouteDecision>, ai::router::TokenEstimate) {
+    let candidates: Vec<ai::router::CandidateAccount> = a
+        .ai
+        .accounts
+        .iter()
+        .map(|x| {
+            let id = x["id"].as_str().unwrap_or("").to_string();
+            let provider = x["provider"].as_str().unwrap_or("").to_string();
+            let label = x["label"].as_str().unwrap_or(&id).to_string();
+            let model = x["model"].as_str().filter(|m| !m.is_empty()).map(str::to_string);
+            let has_custom_base = x["baseUrl"].as_str().is_some_and(|s| !s.trim().is_empty());
+            let logged_in = x["status"]["loggedIn"].as_bool().unwrap_or(false);
+            let available_models = a.ai.conn.models.get(&id).map(|v| v.iter().map(|(mid, _)| mid.clone()).collect()).unwrap_or_default();
+            ai::router::CandidateAccount { id, provider, label, model, has_custom_base, logged_in, available_models }
+        })
+        .collect();
+    let prefs = ai::router::RouterPrefs {
+        slot_strong: a.prefs.ai_slot_strong(),
+        slot_fast: a.prefs.ai_slot_fast(),
+        auto_route: a.prefs.ai_auto_route(),
+        low_spec_mode: a.prefs.low_spec_mode(),
+        confirm_threshold: a.prefs.ai_confirm_threshold(),
+    };
+    let page_count = if fresh || !a.ai.auto || a.page != crate::app::Page::Edit {
+        0
+    } else if !a.multi_slides.is_empty() {
+        a.multi_slides.len()
+    } else {
+        usize::from(a.deck.is_some())
+    };
+    let mut attached_images = 0usize;
+    let mut attached_doc_chars = 0usize;
+    for f in &a.ai.files {
+        let kind = f["kind"].as_str().unwrap_or("");
+        if kind == "image" {
+            attached_images += 1;
+        } else {
+            attached_doc_chars += 4_000;
+        }
+    }
+    let skills_bytes: usize = a
+        .ai
+        .picked_skills
+        .iter()
+        .filter_map(|sid| a.skills.list.iter().find(|s| &s.id == sid).map(|s| s.bytes))
+        .sum();
+    let mut slide_chars = 0usize;
+    if !fresh && a.ai.auto && a.page == crate::app::Page::Edit {
+        if let Some(d) = &a.deck {
+            let indices: Vec<usize> = if !a.multi_slides.is_empty() {
+                a.multi_slides.iter().copied().collect()
+            } else {
+                vec![a.idx]
+            };
+            for i in indices.into_iter().take(12) {
+                if let Some(s) = d.slides.get(i) {
+                    if let Some(abs) = deck::resolve(&d.root, &s.file) {
+                        let len = std::fs::metadata(abs).map(|m| m.len() as usize).unwrap_or(0);
+                        slide_chars = (slide_chars + len).min(60_000);
+                    }
+                }
+            }
+        }
+    }
+    let history_chars: usize = a
+        .ai
+        .msgs
+        .iter()
+        .rev()
+        .take(8)
+        .map(|m| m["text"].as_str().map(str::len).unwrap_or(0) + m["parts"].as_array().map(|ps| ps.iter().map(|p| p["text"].as_str().map(str::len).unwrap_or(0)).sum::<usize>()).unwrap_or(0))
+        .sum::<usize>()
+        .min(24_000);
+    let tier = ai::router::classify_task(prompt, &a.ai.picked_skills, page_count, a.ai.files.len());
+    let route = ai::router::resolve_route(tier, &candidates, &prefs, (!a.ai.account.is_empty()).then_some(a.ai.account.as_str()));
+    let est = ai::router::estimate_turn_tokens(prompt, skills_bytes, attached_images, attached_doc_chars, slide_chars, history_chars, prefs.confirm_threshold);
+    (route, est)
+}
+
+/// Modal xác nhận khi lượt gửi vượt ngưỡng `aiConfirmThreshold` (mặc định 8.000 token).
+pub fn confirm_layer(a: &App) -> Option<Element<'_, Msg>> {
+    let pend = a.ai.pending_send.as_ref()?;
+    let p = pal();
+    let e = &pend.estimate;
+    let stat_row = |k: &'static str, v: String, strong: bool| {
+        row![
+            text(k).size(13.0).color(if strong { p.ink } else { p.muted }),
+            Space::new().width(Length::Fill),
+            text(v).size(if strong { 14.0 } else { 13.0 }).font(if strong { BOLD } else { SEMI }).color(if strong { p.danger } else { p.ink }),
+        ]
+        .align_y(Alignment::Center)
+    };
+    let card = container(
+        column![
+            row![
+                text("Xác nhận lượt gửi lớn").size(17.5).font(BOLD).color(p.ink).width(Length::Fill),
+                button(text("×").size(18).color(p.muted)).padding([2, 8]).style(flat).on_press(Msg::AiCancelSend),
+            ]
+            .align_y(Alignment::Center),
+            container(
+                row![
+                    text(pend.route_badge.as_str()).size(13.0).font(SEMI).color(p.acc),
+                    Space::new().width(Length::Fill),
+                    text(pend.route_reason.as_str()).size(12.0).color(p.muted),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(panel(p.acc_soft, 8.0, Some(p.acc))),
+            text(format!("Ước tính vượt ngưỡng cảnh báo ({} token). Bạn có muốn gửi tiếp không?", ai::router::format_count(e.threshold))).size(13.0).color(p.muted),
+            container(
+                column![
+                    stat_row("Hệ thống & danh mục kỹ năng", format!("~{}", ai::router::format_count(e.system)), false),
+                    stat_row("Yêu cầu đang nhập", format!("~{}", ai::router::format_count(e.prompt)), false),
+                    stat_row("Slide & lịch sử đính kèm", format!("~{}", ai::router::format_count(e.context)), false),
+                    stat_row("Kỹ năng đã chọn", format!("~{}", ai::router::format_count(e.skills)), false),
+                    stat_row("Ảnh đính kèm", format!("~{}", ai::router::format_count(e.images)), false),
+                    container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
+                    stat_row("Tổng ước tính", format!("~{} token", ai::router::format_count(e.total)), true),
+                ]
+                .spacing(6),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .style(panel(p.surface2, 10.0, Some(p.hair))),
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Huỷ để rút gọn").size(13.0)).padding([8, 14]).style(outline).on_press(Msg::AiCancelSend),
+                button(text(format!("Gửi tiếp (~{} token)", ai::router::format_count(e.total))).size(13.0).font(SEMI)).padding([8, 16]).style(ink_pill).on_press(Msg::AiConfirmSend),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .width(440),
+    )
+    .padding(20)
+    .style(pop(p.surface, p.line));
+
+    let bg = iced::widget::mouse_area(
+        container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(fill(Color::from_rgba8(0, 0, 0, 0.38))),
+    )
+    .on_press(Msg::AiCancelSend);
+
+    Some(iced::widget::stack![bg, container(card).center(Length::Fill)].into())
+}
+
 pub fn chat(a: &App) -> Element<'_, Msg> {
     let mut c = Column::new().height(Length::Fill);
     c = c.push(spell_card(a));
     if let Some(ch) = chats(a) { c = c.push(ch) }
     if let Some(m) = memory(a) { c = c.push(m) }
     c = c.push(container(log(a)).height(Length::Fill));
+    if let Some(vb) = vault_ai_banner(a) {
+        c = c.push(container(vb).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 6.0, left: 10.0 }));
+    }
     c = c.push(input_box(a));
     c.into()
 }

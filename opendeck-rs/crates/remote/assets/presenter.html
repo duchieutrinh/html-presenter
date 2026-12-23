@@ -30,17 +30,40 @@
   .acts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
   .acts button{height:44px;font-size:12.5px;font-weight:600;padding:0 6px}
   .acts button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+  .acts2{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .acts2 button{height:34px;font-size:12px;font-weight:600;padding:0 6px;color:var(--mut)}
+  .acts2 button.end{color:#ff8a80;border-color:rgba(255,69,58,.45)}
+  .acts2 button.end.armed{background:var(--red);border-color:var(--red);color:#fff}
   .sec{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
   .sec h4{margin:0;font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut)}
+  .sec .sh{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .sec .sclr{height:24px;padding:0 8px;font-size:12px;border-radius:7px;color:var(--mut)}
   .seg3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
   .seg3 button,.seg2 button{height:36px;font-size:12.5px;font-weight:600}
   .seg3 button.on,.seg2 button.on{background:var(--acc);border-color:var(--acc);color:#fff}
   .seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .cpBtn{height:36px;font-size:12.5px;font-weight:700;border-radius:9px;background:#262b36;border-color:#3b465e;color:#dbeafe;width:100%}
+  .cpBtn.on{background:var(--acc);border-color:var(--acc);color:#fff}
+  .cpMeta{font-size:11px;color:var(--mut)}
+  .cpErr{font-size:12px;color:#ff8a80;line-height:1.4}
+  .cpCard{background:#191919;border:1px solid var(--line);border-radius:10px;padding:9px 10px;display:flex;flex-direction:column;gap:5px}
+  .cpCard.notes{border-color:#3b82f6}
+  .cpTop{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12.5px;font-weight:700}
+  .cpCnt{background:#3a3a3a;color:#fff;border-radius:999px;padding:1px 7px;font-size:10.5px;font-weight:700;white-space:nowrap}
+  .cpCard.notes .cpCnt{background:#2563eb}
+  .cpRep{font-size:11.5px;color:var(--mut);font-style:italic;line-height:1.35}
+  .cpAns{font-size:13px;line-height:1.45;color:var(--txt)}
+  .cpWarn{font-size:11px;color:var(--warn)}
+  .cpFoot{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+  .cpFoot button{height:28px;padding:0 9px;font-size:11.5px;font-weight:600;border-radius:7px}
+  .cpFoot button.on,.cpFoot button.go{background:#2563eb;border-color:#2563eb;color:#fff}
   .qalist{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;min-height:120px}
   .qi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
   .qi.ans{opacity:.55}
   .qi.spot{border-color:var(--acc)}
-  .qi .qmeta{display:flex;justify-content:space-between;font-size:11.5px;color:var(--mut)}
+  .qi .qmeta{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--mut)}
+  .qi .qleft{display:flex;align-items:center;gap:6px;min-width:0}
+  .qsl{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:700;color:#93c5fd;background:#232833;border:1px solid #394150}
   .qi .qtxt{font-size:14.5px;line-height:1.4}
   .qi .qbtns{display:flex;gap:6px}
   .qi .qbtns button{flex:1;height:30px;font-size:12px;font-weight:600;border-radius:8px}
@@ -67,6 +90,11 @@
       <button id="bReplay">Chạy lại</button>
       <button id="bTimer">Đồng hồ</button>
     </div>
+    <div class="acts2">
+      <button id="bResetTimer">↺ Đặt lại giờ</button>
+      <button id="bClearInk">Xoá nét vẽ</button>
+      <button id="bEnd" class="end">Kết thúc</button>
+    </div>
     <div class="nav" id="swipeZone">
       <button id="bPrev">◀ Trước</button>
       <button class="next" id="bNext">Tiếp ▶</button>
@@ -86,12 +114,27 @@
         <button id="bReactToggle">Cảm xúc bay</button>
       </div>
     </div>
+    <div class="sec" id="i18nBox" style="display:none">
+      <h4>Đa ngôn ngữ khán giả</h4>
+      <button id="bI18nToggle" class="cpBtn" style="margin-bottom:6px">🌐 Mở chọn ngôn ngữ</button>
+      <div id="i18nLangs" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    </div>
     <div class="sec" id="pollBox" style="display:none">
       <h4 id="pollTitle">Bình chọn</h4>
       <div class="seg2">
         <button id="bPollShow">Hiện trên màn chiếu</button>
         <button id="bPollClose">Đóng bình chọn</button>
       </div>
+    </div>
+    <div class="sec" id="cpBox">
+      <div class="sh">
+        <h4 id="cpHead">✨ AI Co-pilot (Gợi ý Q&amp;A)</h4>
+        <button id="bCpClear" class="sclr" style="display:none">×</button>
+      </div>
+      <button id="bCpRun" class="cpBtn">✨ Gợi ý Q&amp;A (AI nhanh)</button>
+      <div class="cpMeta" id="cpStatus" style="display:none"></div>
+      <div class="cpErr" id="cpErr" style="display:none"></div>
+      <div id="cpList" style="display:flex;flex-direction:column;gap:7px"></div>
     </div>
     <div class="qalist" id="qaList"></div>
   </div>
@@ -103,7 +146,7 @@
   const $ = id => document.getElementById(id);
   const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const cid = Math.random().toString(36).slice(2, 10);
-  let state = null, deck = null, curRev = 0, polling = false;
+  let state = null, deck = null, curRev = 0, polling = false, endArmTimer = null;
 
   const cmd = (type, arg) => fetch('cmd?t=' + encodeURIComponent(token), {
     method: 'POST',
@@ -158,6 +201,20 @@
     $('bReactToggle').classList.toggle('on', !!state.reactionsOn);
     $('bReactToggle').textContent = (state.reactionsOn ? '✓ ' : '') + (en ? 'Reactions' : 'Cảm xúc bay');
 
+    const allLangs = Array.isArray(state.i18nAllLangs) ? state.i18nAllLangs : [];
+    const allowedCodes = new Set((Array.isArray(state.i18nLangs) ? state.i18nLangs : []).map(l => l.code));
+    if (allLangs.length > 0) {
+      $('i18nBox').style.display = 'flex';
+      $('bI18nToggle').classList.toggle('on', !!state.i18nOpen);
+      $('bI18nToggle').textContent = (state.i18nOpen ? '✓ ' : '') + (en ? 'Audience Language Picker' : 'Cho khán giả chọn ngôn ngữ');
+      $('i18nLangs').innerHTML = allLangs.map(l => {
+        const on = allowedCodes.has(l.code);
+        return '<button data-lang="' + esc(l.code) + '" class="' + (on ? 'on' : '') + '" style="padding:6px 10px;border-radius:999px;font-size:12px">' + (on ? '✓ ' : '') + esc(l.label) + '</button>';
+      }).join('');
+    } else {
+      $('i18nBox').style.display = 'none';
+    }
+
     if (state.poll) {
       $('pollBox').style.display = 'flex';
       $('pollTitle').textContent = (en ? 'Poll: ' : 'Bình chọn: ') + state.poll.question;
@@ -167,9 +224,42 @@
       $('pollBox').style.display = 'none';
     }
 
+    const cp = state.copilot || null;
+    const cpRunning = !!(cp && cp.running);
+    $('bCpRun').classList.toggle('on', cpRunning);
+    $('bCpRun').textContent = cpRunning ? (en ? 'Stop AI suggestion…' : 'Dừng gợi ý AI…') : (en ? '✨ Suggest Q&A (Fast AI)' : '✨ Gợi ý Q&A (AI nhanh)');
+    $('bCpClear').style.display = (cp && (cp.result || cp.error)) ? 'inline-block' : 'none';
+    if (cp && cp.status) { $('cpStatus').style.display = 'block'; $('cpStatus').textContent = cp.status; }
+    else if (cp && cp.result) {
+      const r = cp.result;
+      const scope = r.unansweredOnly ? (en ? 'pending' : 'chưa trả lời') : (en ? 'all' : 'tất cả');
+      $('cpStatus').style.display = 'block';
+      $('cpStatus').textContent = (r.clusters ? r.clusters.length : 0) + (en ? ' groups · ' : ' nhóm · ') + (r.modelShort || 'AI') + ' · ' + (r.totalQuestions || 0) + ' ' + scope + ' · ~' + (r.estTokens || 0) + ' token';
+    } else { $('cpStatus').style.display = 'none'; }
+    if (cp && cp.error) { $('cpErr').style.display = 'block'; $('cpErr').textContent = cp.error; }
+    else { $('cpErr').style.display = 'none'; }
+    const cpClusters = (cp && cp.result && cp.result.clusters) || [];
+    $('cpList').innerHTML = cpClusters.map((cl, idx) => {
+      const qids = Array.isArray(cl.questionIds) ? cl.questionIds : [];
+      const firstId = qids.length ? qids[0] : '';
+      const firstSpot = !!(firstId && qa.some(q => q.id === firstId && q.spotlight));
+      return '<div class="cpCard' + (cl.fromNotes ? ' notes' : '') + '" data-ci="' + idx + '">'
+        + '<div class="cpTop"><span>' + esc(cl.topic) + '</span><span class="cpCnt">×' + Math.max(1, cl.count || qids.length) + (en ? '' : ' câu') + '</span></div>'
+        + '<div class="cpRep">“' + esc(cl.representative) + '”</div>'
+        + '<div class="cpAns">' + esc(cl.suggestedAnswer) + '</div>'
+        + (!cl.fromNotes ? '<div class="cpWarn">' + (en ? 'Not found in speaker notes' : 'Chưa thấy trong ghi chú') + '</div>' : '')
+        + '<div class="cpFoot">'
+        + (firstId ? '<button data-cp="spot" data-qid="' + esc(firstId) + '" class="' + (firstSpot ? 'on' : '') + '">' + (firstSpot ? (en ? 'Hide' : 'Bỏ chiếu') : (en ? 'Spotlight' : 'Chiếu câu')) + '</button>' : '')
+        + (qids.length ? '<button data-cp="done" data-qids="' + esc(JSON.stringify(qids)) + '">' + (en ? 'Done' : 'Đã xong') + '</button>' : '')
+        + (cl.relatedSlide ? '<button data-cp="goto" data-sl="' + esc(cl.relatedSlide) + '" class="go">' + (en ? 'Slide ' : 'Slide ') + esc(cl.relatedSlide) + ' →</button>' : '')
+        + '</div></div>';
+    }).join('');
+
     $('qaList').innerHTML = qa.length ? qa.map(q =>
       '<div class="qi' + (q.answered ? ' ans' : '') + (q.spotlight ? ' spot' : '') + '" data-id="' + esc(q.id) + '">'
-      + '<div class="qmeta"><span>' + esc(q.author || (en ? 'Anonymous' : 'Ẩn danh')) + '</span><span>' + (q.answered ? '✓' : '') + '</span></div>'
+      + '<div class="qmeta"><div class="qleft"><span>' + esc(q.author || (en ? 'Anonymous' : 'Ẩn danh')) + '</span>'
+      + (q.slide ? '<button class="qsl" data-qa="goto" data-sl="' + esc(q.slide) + '">Slide ' + esc(q.slide) + '</button>' : '')
+      + '</div><span>' + (q.answered ? '✓' : '') + '</span></div>'
       + '<div class="qtxt">' + esc(q.text) + '</div>'
       + '<div class="qbtns">'
       + '<button data-qa="spot" class="' + (q.spotlight ? 'on' : '') + '">' + (q.spotlight ? (en ? 'Hide Screen' : 'Bỏ chiếu') : (en ? 'Spotlight' : 'Chiếu lên màn')) + '</button>'
@@ -189,6 +279,33 @@
   $('bWhite').onclick = () => cmd('white');
   $('bReplay').onclick = () => cmd('replay');
   $('bTimer').onclick = () => cmd('timerToggle');
+  $('bResetTimer').onclick = () => cmd('timerReset');
+  $('bClearInk').onclick = () => cmd('clearInk');
+  $('bEnd').onclick = () => {
+    const b = $('bEnd');
+    if (b.classList.contains('armed')) {
+      b.classList.remove('armed'); b.textContent = 'Kết thúc';
+      clearTimeout(endArmTimer); endArmTimer = null;
+      cmd('end');
+    } else {
+      b.classList.add('armed'); b.textContent = 'Chạm lần nữa?';
+      clearTimeout(endArmTimer);
+      endArmTimer = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Kết thúc'; }, 3000);
+    }
+  };
+  $('bCpRun').onclick = () => cmd(state && state.copilot && state.copilot.running ? 'copilotCancel' : 'copilotRun');
+  $('bCpClear').onclick = () => cmd('copilotClear');
+  $('bI18nToggle').onclick = () => cmd('i18nToggle');
+  $('i18nLangs').onclick = e => {
+    const b = e.target.closest('[data-lang]'); if (!b) return;
+    cmd('i18nAllow', b.dataset.lang);
+  };
+  $('cpList').onclick = e => {
+    const b = e.target.closest('[data-cp]'); if (!b) return;
+    if (b.dataset.cp === 'spot') cmd('qaSpotlight', b.dataset.qid);
+    else if (b.dataset.cp === 'done') { try { cmd('qaAnswerBatch', JSON.parse(b.dataset.qids)); } catch {} }
+    else if (b.dataset.cp === 'goto') cmd('goto', Math.max(0, Number(b.dataset.sl) - 1));
+  };
   $('qrModeSeg').onclick = e => { const b = e.target.closest('[data-m]'); if (b) cmd('audienceQrMode', b.dataset.m); };
   $('bQaToggle').onclick = () => cmd('qaToggle');
   $('bReactToggle').onclick = () => cmd('reactionsToggle');
@@ -196,6 +313,7 @@
   $('bPollClose').onclick = () => cmd('pollClose');
   $('qaList').onclick = e => {
     const b = e.target.closest('[data-qa]'); if (!b) return;
+    if (b.dataset.qa === 'goto') { cmd('goto', Math.max(0, Number(b.dataset.sl) - 1)); return; }
     const id = b.closest('.qi').dataset.id;
     if (b.dataset.qa === 'spot') cmd('qaSpotlight', id);
     else if (b.dataset.qa === 'ans') cmd('qaAnswer', id);

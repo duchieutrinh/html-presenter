@@ -3,9 +3,19 @@
 use super::style::*;
 use crate::app::{App, Msg};
 use crate::remotectl::{ETab, RTab};
-use iced::widget::{button, column, container, row, svg, text, text_input, Column, Space};
+use iced::widget::{button, column, container, row, svg, text, text_input, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
 use serde_json::json;
+
+/// Trạng thái AI Co-pilot gợi ý Q&A trên màn diễn giả (chỉ chạy thủ công khi bấm nút).
+#[derive(Default)]
+pub struct CopilotState {
+    pub running: bool,
+    pub result: Option<ai::copilot::CopilotResult>,
+    pub error: Option<String>,
+    pub status: Option<String>,
+    pub cancel: Option<ai::CancellationToken>,
+}
 
 fn seg_btn<'a>(label: String, on: bool, m: Option<Msg>) -> Element<'a, Msg> {
     let b = button(container(text(label).size(12).font(SEMI)).center_x(Length::Fill)).width(Length::Fill).height(30).padding([0, 8])
@@ -100,7 +110,103 @@ pub fn engage_pop(a: &App) -> Column<'_, Msg> {
             seg_btn(format!("{}Nhận câu hỏi", if r.qa_open { "✓ " } else { "" }), r.qa_open, Some(Msg::AudCmd("qaToggle".into(), json!(null)))),
             seg_btn(format!("{}Cảm xúc bay", if r.reactions_on { "✓ " } else { "" }), r.reactions_on, Some(Msg::AudCmd("reactionsToggle".into(), json!(null)))),
         ].spacing(6));
-        c = c.push(wide("Xuất danh sách Q&A (.md)".into(), false, Some(Msg::QaExport)));
+        c = c.push(row![
+            seg_btn(
+                if a.copilot.running { "Dừng gợi ý AI…".into() } else { "✨ Gợi ý Q&A (AI nhanh)".into() },
+                a.copilot.running,
+                Some(if a.copilot.running { Msg::CopilotCancel } else { Msg::CopilotRun }),
+            ),
+            button(container(text("Xuất .md").size(12).font(SEMI)).center_x(Length::Shrink))
+                .height(30)
+                .padding([0, 10])
+                .style(p_tb)
+                .on_press(Msg::QaExport),
+        ].spacing(6).align_y(Alignment::Center));
+        if let Some(st) = &a.copilot.status {
+            c = c.push(text(st.clone()).size(11.5).color(P_MUT));
+        }
+        if let Some(err) = &a.copilot.error {
+            c = c.push(text(err.clone()).size(12).color(rgb(0xff6b5e)).line_height(1.4));
+        }
+        if let Some(res) = &a.copilot.result {
+            let scope_lbl = if res.unanswered_only { "chưa trả lời" } else { "tất cả" };
+            let mut box_c = column![
+                row![
+                    text(format!("✨ Gợi ý Q&A ({} nhóm · {})", res.clusters.len(), res.model_short)).size(12.5).font(SEMI).color(P_TXT),
+                    Space::new().width(Length::Fill),
+                    button(text("×").size(13).color(P_MUT)).padding([0, 6]).style(p_ib).on_press(Msg::CopilotClear),
+                ].align_y(Alignment::Center),
+                text(format!(
+                    "{} câu {scope_lbl} · ~{} token · {:.1}s · chỉ bám ghi chú",
+                    res.total_questions,
+                    ai::router::format_count(res.est_tokens),
+                    res.elapsed_ms as f64 / 1000.0
+                )).size(11).color(P_MUT),
+            ].spacing(6);
+            if res.clusters.is_empty() {
+                box_c = box_c.push(tip("AI chưa gom được nhóm câu hỏi rõ ràng nào.".into()));
+            }
+            for cl in &res.clusters {
+                let border_c = if cl.from_notes { BLUE } else { P_LINE2 };
+                let badge = container(text(format!("×{} câu", cl.count.max(1))).size(10.5).font(BOLD).color(Color::WHITE))
+                    .padding([2, 6])
+                    .style(panel(if cl.from_notes { BLUE } else { rgb(0x3a3a3a) }, 999.0, None));
+                let mut card = column![
+                    row![text(cl.topic.clone()).size(12.5).font(SEMI).color(P_TXT), Space::new().width(Length::Fill), badge].spacing(6).align_y(Alignment::Center),
+                    text(format!("“{}”", cl.representative)).size(11.5).font(ITALIC).color(P_MUT).line_height(1.35),
+                    text(cl.suggested_answer.clone()).size(12.5).color(P_TXT).line_height(1.45),
+                ].spacing(4);
+                let first_id = cl.question_ids.first().cloned();
+                let first_spot = first_id
+                    .as_deref()
+                    .is_some_and(|fid| qa.iter().any(|q| q.id == fid && q.spotlight));
+                let mut foot = Row::new().spacing(5).align_y(Alignment::Center);
+                if let Some(fid) = first_id {
+                    foot = foot.push(
+                        button(text(if first_spot { "Bỏ chiếu" } else { "Chiếu câu" }).size(11).font(SEMI))
+                            .padding([4, 8])
+                            .on_press(Msg::AudCmd("qaSpotlight".into(), json!(fid)))
+                            .style(move |_, _| button::Style {
+                                background: Some(if first_spot { BLUE } else { rgb(0x292929) }.into()),
+                                text_color: P_TXT,
+                                border: iced::Border { color: if first_spot { BLUE } else { P_LINE2 }, width: 1.0, radius: 6.0.into() },
+                                ..Default::default()
+                            }),
+                    );
+                }
+                if !cl.question_ids.is_empty() {
+                    let ids = cl.question_ids.clone();
+                    foot = foot.push(
+                        button(text("Đã xong").size(11).font(SEMI))
+                            .padding([4, 8])
+                            .on_press(Msg::AudCmd("qaAnswerBatch".into(), json!(ids)))
+                            .style(|_, _| button::Style {
+                                background: Some(rgb(0x292929).into()),
+                                text_color: P_TXT,
+                                border: iced::Border { color: P_LINE2, width: 1.0, radius: 6.0.into() },
+                                ..Default::default()
+                            }),
+                    );
+                }
+                foot = foot.push(Space::new().width(Length::Fill));
+                if let Some(n) = cl.related_slide {
+                    foot = foot.push(
+                        button(text(format!("Slide {n} →")).size(11).font(SEMI))
+                            .padding([4, 8])
+                            .style(p_pri)
+                            .on_press(Msg::CopilotJump(n)),
+                    );
+                }
+                if !cl.from_notes {
+                    card = card.push(text("Chưa thấy trong ghi chú").size(11).color(rgb(0xf5a623)));
+                }
+                if !cl.question_ids.is_empty() || cl.related_slide.is_some() {
+                    card = card.push(foot);
+                }
+                box_c = box_c.push(container(card).padding([8, 10]).width(Length::Fill).style(panel(rgb(0x1f1f1f), 8.0, Some(border_c))));
+            }
+            c = c.push(container(box_c).padding([9, 10]).width(Length::Fill).style(panel(rgb(0x161616), 10.0, Some(P_LINE2))));
+        }
         if !a.engage.qa_prep.is_empty() {
             let mut prep = column![text(format!("💡 Gợi ý trả lời Q&A chuẩn bị trước ({})", a.engage.qa_prep.len())).size(12.5).font(SEMI).color(P_TXT)].spacing(6);
             for (slide, q, ans) in &a.engage.qa_prep {
@@ -120,8 +226,25 @@ pub fn engage_pop(a: &App) -> Column<'_, Msg> {
             let btn = |label: &str, on: bool, m: Msg| button(container(text(label.to_string()).size(11.5)).center_x(Length::Fill)).width(Length::Fill).height(26).padding(0).on_press(m)
                 .style(move |_, _| button::Style { background: Some(if on { BLUE } else { rgb(0x292929) }.into()), text_color: P_TXT,
                     border: iced::Border { color: if on { BLUE } else { P_LINE2 }, width: 1.0, radius: 6.0.into() }, ..Default::default() });
+            let mut meta = Row::new().spacing(6).align_y(Alignment::Center);
+            meta = meta.push(text(if q.author.is_empty() { "Ẩn danh".to_string() } else { q.author.clone() }).size(11).color(P_MUT));
+            if let Some(sl_num) = q.slide {
+                meta = meta.push(
+                    button(text(format!("Slide {sl_num}")).size(10.5).font(SEMI).color(P_ACC2))
+                        .padding([1, 6])
+                        .on_press(Msg::CopilotJump(sl_num))
+                        .style(|_, s| button::Style {
+                            background: Some(if matches!(s, button::Status::Hovered) { rgb(0x303642) } else { rgb(0x252830) }.into()),
+                            text_color: P_ACC2,
+                            border: iced::Border { color: P_LINE2, width: 1.0, radius: 999.0.into() },
+                            ..Default::default()
+                        }),
+                );
+            }
+            meta = meta.push(Space::new().width(Length::Fill));
+            meta = meta.push(text(hm(q.at)).size(11).color(P_MUT));
             let card = column![
-                row![text(if q.author.is_empty() { "Ẩn danh".to_string() } else { q.author.clone() }).size(11).color(P_MUT), Space::new().width(Length::Fill), text(hm(q.at)).size(11).color(P_MUT)],
+                meta,
                 text(q.text.clone()).size(13).color(P_TXT).line_height(1.4),
                 row![
                     btn(if q.spotlight { "Bỏ chiếu" } else { "Chiếu lên màn" }, q.spotlight, Msg::AudCmd("qaSpotlight".into(), json!(id))),

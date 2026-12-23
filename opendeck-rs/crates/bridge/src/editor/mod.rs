@@ -31,6 +31,8 @@ mod canvas;
 mod inspect;
 pub mod logic;
 pub mod panel;
+mod pins;
+mod place;
 
 use logic::Rect;
 use serde_json::{json, Map, Value};
@@ -469,6 +471,8 @@ pub fn boot(search: &str) -> Result<(), JsValue> {
     listen::<web_sys::Event>(&frame, "load", false, |_| on_frame_load());
     canvas::boot(&canvas_el)?;
     inspect::boot();
+    place::boot();
+    pins::boot();
     inspect::render();
     Ok(())
 }
@@ -515,6 +519,32 @@ pub fn edit_cmd(name: &str, arg_json: &str) {
         "addText" => inspect::insert_comp("para".into(), Some(140.0), Some(420.0)),
         "addImage" => { if let Some(p) = a["path"].as_str() { inspect::image_picked(p.to_string(), "add".into()) } }
         "insertComponent" => { if let Some(id) = a["id"].as_str() { inspect::insert_comp(id.to_string(), a["x"].as_f64(), a["y"].as_f64()) } }
+        "insertHtml" => {
+            if let Some(html) = a["html"].as_str().filter(|s| !s.trim().is_empty()) {
+                if let Some(stg) = canvas::stage_el() {
+                    let body = match (a["x"].as_f64(), a["y"].as_f64()) {
+                        (Some(x), Some(y)) => place::position_html_at(html, x, y),
+                        _ => html.to_string(),
+                    };
+                    op(json!([{ "op": "insert", "id": id_of(&stg), "html": body }]), OpOpts::default());
+                } else {
+                    toast("Slide này không có khung .stage để chèn", true);
+                }
+            }
+        }
+        "beginPlace" => place::begin(&a),
+        "cancelPlace" => place::cancel(true),
+        "setPins" => pins::set_pins(&a),
+        "beginPinMode" => pins::begin_mode(&a),
+        "cancelPinMode" => pins::cancel_mode(true),
+        "focusPin" => pins::focus_pin(&a),
+        "captureSel" => {
+            let sel = st(|s| s.sel.clone());
+            match sel.and_then(|e| id_of(&e).map(|id| (id, e.tag_name()))) {
+                Some((id, tag)) => post(json!({ "kind": "vault-sel", "id": id, "tag": tag })),
+                None => toast("Hãy chọn 1 khối hoặc hình SVG trên slide trước khi lưu vào Kho.", true),
+            }
+        }
         "reload" => { let id = st(|s| s.sel.as_ref().and_then(id_of)); reload(id) }
         "inspector" => {
             let show = a["show"].as_bool().unwrap_or(true);

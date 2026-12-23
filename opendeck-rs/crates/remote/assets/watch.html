@@ -20,6 +20,7 @@
   button{border:1px solid var(--line);background:var(--card);color:var(--txt);border-radius:10px;font:inherit;cursor:pointer;touch-action:manipulation}
   .nav button{height:30px;padding:0 10px;font-size:12.5px;font-weight:600}
   .nav button[disabled]{opacity:.35}
+  .langSel{height:30px;max-width:112px;padding:0 8px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--txt);font:600 12px/1 system-ui,sans-serif;cursor:pointer}
   .stageHost{position:relative;flex:1;min-height:0;background:#000;overflow:hidden}
   .stage{position:absolute;left:50%;top:50%;transform-origin:center center;background:#000;overflow:hidden}
   .stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
@@ -59,6 +60,7 @@
       <span class="ttl" id="deckTitle">HTML Presenter</span>
     </div>
     <div class="nav">
+      <select id="langSel" class="langSel" style="display:none" title="Chọn ngôn ngữ slide"></select>
       <button id="bPrev">◀</button>
       <span id="pos">-/-</span>
       <button id="bNext">▶</button>
@@ -121,8 +123,15 @@
   const pickedKey = id => 'hp_vote_' + id;
 
   const cid = Math.random().toString(36).slice(2, 10);
-  let state = null, deck = null, reviewIdx = null, loadedKey = null, lastPt = null;
+  let state = null, deck = null, reviewIdx = null, loadedKey = null, lastPt = null, askedSlide = null;
+  let viewerLang = storeGet('hp_lang') || '';
   let curRev = 0, curDrawSeq = 0, polling = false;
+
+  function currentSlideNum() {
+    if (!state || !deck || !deck.slides || !deck.slides.length) return null;
+    const idx = reviewIdx != null ? reviewIdx : (state.index || 0);
+    return Math.max(1, Math.min(deck.slides.length, idx + 1));
+  }
 
   function toast(msg) {
     const t = $('toast'); t.textContent = msg; t.classList.add('on');
@@ -180,13 +189,34 @@
       lt.classList.remove('back');
     }
 
+    const allowedLangs = (state.i18nOpen && Array.isArray(state.i18nLangs)) ? state.i18nLangs : [];
+    const langSel = $('langSel');
+    if (allowedLangs.length > 0) {
+      langSel.style.display = 'inline-block';
+      const validCodes = allowedLangs.map(l => l.code);
+      if (viewerLang && !validCodes.includes(viewerLang)) viewerLang = '';
+      const optsSig = validCodes.join(',');
+      if (langSel.dataset.sig !== optsSig) {
+        langSel.dataset.sig = optsSig;
+        langSel.innerHTML = '<option value="">' + (en ? 'Original' : 'Gốc') + '</option>'
+          + allowedLangs.map(l => '<option value="' + esc(l.code) + '">' + esc(l.label) + '</option>').join('');
+      }
+      langSel.value = viewerLang;
+    } else {
+      langSel.style.display = 'none';
+      viewerLang = '';
+    }
+
     const sl = deck.slides[showIdx];
-    const nextKey = sl ? (deck.id + ':' + sl.file) : null;
+    const deckId = deck.id || 'deck';
+    const langPart = (allowedLangs.length > 0 && viewerLang) ? viewerLang : '';
+    const nextKey = sl ? (deckId + ':' + sl.file + ':' + langPart) : null;
     if (sl && nextKey !== loadedKey) {
       loadedKey = nextKey;
       $('ink').getContext('2d').clearRect(0, 0, $('ink').width, $('ink').height);
       $('laser').style.display = 'none';
-      $('frame').src = 'watch/' + encodeURIComponent(k) + '/deck/' + encodeURIComponent(deck.id) + '/' + encodeURI(sl.file);
+      const langQ = langPart ? ('?lang=' + encodeURIComponent(langPart)) : '';
+      $('frame').src = 'watch/' + encodeURIComponent(k) + '/deck/' + encodeURIComponent(deckId) + '/' + encodeURI(sl.file) + langQ;
     } else {
       syncFrameStep();
     }
@@ -231,6 +261,12 @@
   }
 
   $('liveTag').onclick = () => { if (reviewIdx != null) { reviewIdx = null; render(); } };
+  $('langSel').onchange = () => {
+    viewerLang = $('langSel').value || '';
+    storeSet('hp_lang', viewerLang);
+    loadedKey = null;
+    render();
+  };
   $('bPrev').onclick = () => {
     if (!state) return;
     const cur = reviewIdx != null ? reviewIdx : (state.index || 0);
@@ -254,17 +290,21 @@
     else if (r.error) toast(r.error);
   };
 
-  $('bAsk').onclick = () => { if (state && state.qaOpen) $('qaModal').classList.add('on'); };
-  $('qaCancel').onclick = () => $('qaModal').classList.remove('on');
+  $('bAsk').onclick = () => { if (state && state.qaOpen) { askedSlide = currentSlideNum(); $('qaModal').classList.add('on'); } };
+  $('qaCancel').onclick = () => { askedSlide = null; $('qaModal').classList.remove('on'); };
   $('qaSend').onclick = async () => {
     const text = $('qaText').value.trim();
     if (!text) return;
+    const slide = askedSlide != null ? askedSlide : currentSlideNum();
+    const payload = { author: $('qaAuthor').value.trim(), text };
+    if (slide != null) payload.slide = slide;
     const r = await fetch('watch/qa?k=' + encodeURIComponent(k), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ author: $('qaAuthor').value.trim(), text }),
+      body: JSON.stringify(payload),
     }).then(x => x.json()).catch(() => ({}));
     if (r.ok) {
       $('qaText').value = '';
+      askedSlide = null;
       $('qaModal').classList.remove('on');
       toast(state && state.lang === 'en' ? 'Question sent!' : 'Đã gửi câu hỏi!');
     } else toast(r.error || 'Lỗi gửi câu hỏi');

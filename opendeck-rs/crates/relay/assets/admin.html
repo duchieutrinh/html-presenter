@@ -1,14 +1,17 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Quản lý phòng · OpenDeck</title>
+<title>Quản trị · OpenDeck</title>
 <style>
 *{box-sizing:border-box}
-:root{--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;--bg:#f8fafc;--acc:#2563eb;--ok:#059669;--bad:#dc2626}
+:root{--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;--bg:#f8fafc;--acc:#2563eb;--ok:#059669;--bad:#dc2626;--warn:#d97706}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 header{display:flex;align-items:center;gap:12px;height:56px;padding:0 24px;background:#fff;border-bottom:1px solid var(--line)}
 header b{font-size:16px}header span{color:var(--mut)}
 header .sp{flex:1}
-main{max-width:1080px;margin:0 auto;padding:28px 24px}
+.tabs{display:flex;gap:8px;margin-bottom:18px}
+.tab{height:38px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--mut);font-weight:600;cursor:pointer}
+.tab.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+main{max-width:1120px;margin:0 auto;padding:28px 24px}
 h2{margin:0 0 14px;font-size:20px;letter-spacing:-.01em}
 .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -17,19 +20,21 @@ input:focus,select:focus{outline:2px solid rgba(37,99,235,.25);border-color:var(
 button{height:36px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:#fff;font:inherit;font-weight:600;cursor:pointer;color:var(--ink)}
 button:hover{background:#f1f5f9}
 button.pri{background:var(--ink);color:#fff;border-color:var(--ink)}button.pri:hover{background:#1e293b}
+button.ok{color:var(--ok);border-color:#a7f3d0}button.ok:hover{background:#ecfdf5}
 button.danger{color:var(--bad)}button.danger:hover{background:#fef2f2}
 table{width:100%;border-collapse:collapse}
 th{text-align:left;font-size:12px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.05em;padding:10px 12px;border-bottom:1px solid var(--line)}
 td{padding:12px;border-bottom:1px solid var(--line);vertical-align:middle}
 tr:last-child td{border-bottom:0}
 .id{font:700 15px ui-monospace,Menlo,monospace;letter-spacing:.12em}
+.mono{font:12px ui-monospace,Menlo,monospace;color:var(--mut)}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600}
 .badge i{width:7px;height:7px;border-radius:50%;background:currentColor}
-.on{background:#ecfdf5;color:var(--ok)}.off{background:#f1f5f9;color:var(--mut)}.exp{background:#fef2f2;color:var(--bad)}
+.on{background:#ecfdf5;color:var(--ok)}.off{background:#f1f5f9;color:var(--mut)}.exp{background:#fef2f2;color:var(--bad)}.warn{background:#fef3c7;color:var(--warn)}.blu{background:#eff6ff;color:var(--acc)}
 .mut{color:var(--mut);font-size:12.5px}
-.acts{display:flex;gap:6px;justify-content:flex-end}
+.acts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
 .empty{padding:36px;text-align:center;color:var(--mut)}
-#err{color:var(--bad);margin-top:10px;min-height:20px}
+#err,#serr{color:var(--bad);margin-top:10px;min-height:20px}
 dialog{border:0;border-radius:18px;padding:24px;width:min(380px,92vw);box-shadow:0 24px 64px rgba(2,6,23,.3)}
 dialog::backdrop{background:rgba(15,23,42,.45)}
 dialog .qr{width:100%;aspect-ratio:1;border:1px solid var(--line);border-radius:14px;padding:10px;background:#fff}
@@ -38,7 +43,7 @@ dialog h3{margin:0 0 2px}dialog code{display:block;margin:12px 0;padding:8px 10p
 .login{max-width:420px;margin:12vh auto}
 </style></head>
 <body>
-<header><b>OpenDeck</b><span>· Quản lý phòng</span><div class="sp"></div><button id="out" hidden>Đăng xuất</button></header>
+<header><b>OpenDeck</b><span>· Phòng chiếu &amp; Skill Hub</span><div class="sp"></div><button id="out" hidden>Đăng xuất</button></header>
 <main>
   <div id="login" class="card login" hidden>
     <h2>Đăng nhập quản trị</h2>
@@ -47,19 +52,57 @@ dialog h3{margin:0 0 2px}dialog code{display:block;margin:12px 0;padding:8px 10p
     <div id="lerr" class="mut" style="color:var(--bad)"></div>
   </div>
   <div id="app" hidden>
-    <div class="card" style="margin-bottom:18px">
-      <h2>Tạo phòng mới</h2>
-      <div class="row">
-        <input id="name" placeholder="Tên phòng (vd: Họp quý 3)" style="flex:1;min-width:220px">
-        <select id="ttl"><option value="">Không hết hạn</option><option value="2">2 giờ</option><option value="8">8 giờ</option><option value="24">1 ngày</option><option value="168">7 ngày</option></select>
-        <button class="pri" id="create">Tạo phòng</button>
+    <div class="tabs">
+      <button class="tab on" id="tabRooms">Phòng chiếu</button>
+      <button class="tab" id="tabSkills">Kho kỹ năng (Skill Hub)</button>
+    </div>
+
+    <section id="secRooms">
+      <div class="card" style="margin-bottom:18px">
+        <h2>Tạo phòng mới</h2>
+        <div class="row">
+          <input id="name" placeholder="Tên phòng (vd: Họp quý 3)" style="flex:1;min-width:220px">
+          <select id="ttl"><option value="">Không hết hạn</option><option value="2">2 giờ</option><option value="8">8 giờ</option><option value="24">1 ngày</option><option value="168">7 ngày</option></select>
+          <button class="pri" id="create">Tạo phòng</button>
+        </div>
+        <div id="err"></div>
       </div>
-      <div id="err"></div>
-    </div>
-    <div class="card" style="padding:0">
-      <table><thead><tr><th>Mã</th><th>Tên</th><th>Trạng thái</th><th>App</th><th>Đang xem</th><th>Hạn</th><th></th></tr></thead>
-      <tbody id="rows"></tbody></table>
-    </div>
+      <div class="card" style="padding:0">
+        <table><thead><tr><th>Mã</th><th>Tên</th><th>Trạng thái</th><th>App</th><th>Đang xem</th><th>Hạn</th><th></th></tr></thead>
+        <tbody id="rows"></tbody></table>
+      </div>
+    </section>
+
+    <section id="secSkills" hidden>
+      <div class="card" style="margin-bottom:18px">
+        <h2>Đăng tải kỹ năng (.skill / .zip / .md)</h2>
+        <div class="row">
+          <input id="sFile" type="file" accept=".skill,.zip,.md,.txt" style="height:auto;padding:7px">
+          <input id="sAuthor" placeholder="Tác giả (tuỳ chọn)" style="width:180px">
+          <input id="sTenant" placeholder="Tenant (mặc định: default)" style="width:180px">
+          <button class="pri" id="sUpload">Tải lên Hub</button>
+        </div>
+        <div id="serr"></div>
+      </div>
+      <div class="card" style="margin-bottom:14px;padding:12px 16px">
+        <div class="row">
+          <input id="sQ" placeholder="Tìm kỹ năng (FTS5)…" style="flex:1;min-width:200px">
+          <select id="sSt">
+            <option value="">Mọi trạng thái</option>
+            <option value="pending_review">Chờ duyệt</option>
+            <option value="approved">Đã duyệt</option>
+            <option value="community">Cộng đồng</option>
+            <option value="rejected">Từ chối</option>
+            <option value="draft">Nháp</option>
+          </select>
+          <button id="sRefresh">Làm mới</button>
+        </div>
+      </div>
+      <div class="card" style="padding:0">
+        <table><thead><tr><th>Kỹ năng</th><th>Trạng thái</th><th>An toàn</th><th>Tải</th><th>SHA-256</th><th></th></tr></thead>
+        <tbody id="srows"></tbody></table>
+      </div>
+    </section>
   </div>
 </main>
 <dialog id="dq"><h3 id="dqT"></h3><div class="mut" id="dqS"></div><code id="dqU"></code><div class="qr"><img id="dqI" alt="QR"></div>
@@ -67,11 +110,24 @@ dialog h3{margin:0 0 2px}dialog code{display:block;margin:12px 0;padding:8px 10p
 <script>
 const $ = id => document.getElementById(id);
 let token = localStorage.getItem('odRelayToken') || '';
+let curTab = 'rooms';
 const api = (path, opt = {}) => fetch(path, { ...opt, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...(opt.headers || {}) } })
   .then(async r => { if (r.status === 204) return null; const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status }); return j; });
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const when = ms => ms ? new Date(ms).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '—';
+const fmtB = b => b < 1024 ? b + ' B' : (b / 1024).toFixed(1) + ' KB';
 function show(logged) { $('login').hidden = logged; $('app').hidden = !logged; $('out').hidden = !logged; }
+function setTab(t) {
+  curTab = t;
+  $('tabRooms').classList.toggle('on', t === 'rooms');
+  $('tabSkills').classList.toggle('on', t === 'skills');
+  $('secRooms').hidden = t !== 'rooms';
+  $('secSkills').hidden = t !== 'skills';
+  if (t === 'skills') loadSkills(); else load();
+}
+$('tabRooms').onclick = () => setTab('rooms');
+$('tabSkills').onclick = () => setTab('skills');
+
 async function load() {
   try {
     const list = await api('/api/rooms');
@@ -86,6 +142,39 @@ async function load() {
     window._rooms = Object.fromEntries(list.map(r => [r.id, r]));
   } catch (e) { if (e.status === 401) { show(false); $('lerr').textContent = token ? 'Token không đúng.' : ''; } }
 }
+
+function statusBadge(st) {
+  if (st === 'approved') return '<span class="badge on"><i></i>Đã duyệt</span>';
+  if (st === 'community') return '<span class="badge blu"><i></i>Cộng đồng</span>';
+  if (st === 'pending_review') return '<span class="badge warn"><i></i>Chờ duyệt</span>';
+  if (st === 'rejected') return '<span class="badge exp"><i></i>Từ chối</span>';
+  return '<span class="badge off"><i></i>Nháp</span>';
+}
+
+async function loadSkills() {
+  try {
+    const q = new URLSearchParams();
+    if ($('sQ').value.trim()) q.set('q', $('sQ').value.trim());
+    if ($('sSt').value) q.set('status', $('sSt').value);
+    const tenant = $('sTenant').value.trim();
+    if (tenant) q.set('tenant', tenant);
+    const list = await api('/api/skills?' + q.toString());
+    show(true);
+    $('srows').innerHTML = list.length ? list.map(s => {
+      const safe = s.risks?.length ? `<span class="badge exp" title="${esc(s.risks.map(x => x.message).join(' · '))}"><i></i>${s.risks.length} cảnh báo</span>` : '<span class="badge on"><i></i>Sạch</span>';
+      const tn = encodeURIComponent(s.tenantId || 'default');
+      return `<tr><td><b>${esc(s.name)}</b> <span class="mut">v${esc(s.version)}</span><div class="mut">${esc(s.description || '—')} · ${esc(s.author || 'ẩn danh')} · ${fmtB(s.bytes)}</div></td>
+        <td>${statusBadge(s.status)}</td><td>${safe}</td><td>${s.downloads}</td><td class="mono">${esc((s.sha256 || '').slice(0, 12))}…</td>
+        <td><div class="acts">
+          ${s.status !== 'approved' ? `<button class="ok" data-st="${esc(s.id)}" data-tn="${tn}" data-v="approved">Duyệt</button>` : ''}
+          ${s.status !== 'rejected' ? `<button data-st="${esc(s.id)}" data-tn="${tn}" data-v="rejected">Từ chối</button>` : ''}
+          <a href="/api/skills/${esc(s.id)}/download?tenant=${tn}"><button type="button">Tải</button></a>
+          <button class="danger" data-sdel="${esc(s.id)}" data-tn="${tn}">Xoá</button>
+        </div></td></tr>`;
+    }).join('') : '<tr><td colspan="6" class="empty">Chưa có kỹ năng nào trên Hub.</td></tr>';
+  } catch (e) { $('serr').textContent = e.message; }
+}
+
 $('go').onclick = () => { token = $('tok').value.trim(); localStorage.setItem('odRelayToken', token); load(); };
 $('tok').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
 $('out').onclick = () => { token = ''; localStorage.removeItem('odRelayToken'); show(false); };
@@ -94,6 +183,39 @@ $('create').onclick = async () => {
   const ttl = $('ttl').value;
   try { const r = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ name: $('name').value, ...(ttl ? { ttlHours: +ttl } : {}) }) }); $('name').value = ''; await load(); openQr(r.id); }
   catch (e) { $('err').textContent = e.message; }
+};
+$('sUpload').onclick = async () => {
+  $('serr').textContent = '';
+  const f = $('sFile').files?.[0];
+  if (!f) { $('serr').textContent = 'Chọn file .skill, .zip hoặc .md.'; return; }
+  const author = $('sAuthor').value.trim();
+  const tenant = $('sTenant').value.trim() || 'default';
+  try {
+    if (f.name.endsWith('.md') || f.name.endsWith('.txt')) {
+      const md = await f.text();
+      await api('/api/skills', { method: 'POST', body: JSON.stringify({ skillMd: md, author, tenantId: tenant }) });
+    } else {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let bin = ''; for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+      await api('/api/skills', { method: 'POST', body: JSON.stringify({ zipBase64: btoa(bin), author, tenantId: tenant }) });
+    }
+    $('sFile').value = '';
+    await loadSkills();
+  } catch (e) { $('serr').textContent = e.message; }
+};
+$('sRefresh').onclick = loadSkills;
+$('sQ').onkeydown = e => { if (e.key === 'Enter') loadSkills(); };
+$('sSt').onchange = loadSkills;
+$('srows').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.st) {
+    await api(`/api/skills/${b.dataset.st}/status?tenant=${b.dataset.tn}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.v }) });
+    return loadSkills();
+  }
+  if (b.dataset.sdel) {
+    if (b.dataset.sure) { await api(`/api/skills/${b.dataset.sdel}?tenant=${b.dataset.tn}`, { method: 'DELETE' }); return loadSkills(); }
+    b.dataset.sure = 1; b.textContent = 'Chắc chắn?'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Xoá'; }, 3000);
+  }
 };
 function openQr(id) {
   const r = window._rooms[id]; if (!r) return;
@@ -110,6 +232,6 @@ $('rows').onclick = async e => {
     b.dataset.sure = 1; b.textContent = 'Chắc chắn?'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Xoá'; }, 3000);
   }
 };
-load(); setInterval(() => { if (!$('app').hidden && !$('dq').open) load(); }, 5000);
+load(); setInterval(() => { if (!$('app').hidden && !$('dq').open && curTab === 'rooms') load(); }, 5000);
 </script>
 </body></html>
