@@ -4,6 +4,7 @@ pub mod ai;
 pub mod collab;
 pub mod connect;
 pub mod guide;
+pub mod i18n;
 pub mod deckview;
 pub mod diff_review;
 pub mod editview;
@@ -50,6 +51,7 @@ pub fn view(a: &App, id: window::Id) -> Element<'_, Msg> {
     }
     if let Some(st_el) = shell::settings_layer(a) { st = st.push(st_el); }
     if let Some(cb) = collab::layer(a) { st = st.push(cb); }
+    if let Some(il) = i18n::layer(a) { st = st.push(il); }
     if let Some(ac) = ai::confirm_layer(a) { st = st.push(ac); }
     if let Some(g) = guide::layer(a) { st = st.push(g); }
     if let Some(t) = shell::toast_layer(a) { st = st.push(t); }

@@ -71,6 +71,17 @@ pub fn deck_origin() -> &'static str {
 
 /// Trình sửa của bộ slide đang mở (crate `edit`); `?hpedit` phục vụ trang có đánh số phần tử.
 pub static EDITOR: std::sync::Mutex<Option<edit::Editor>> = std::sync::Mutex::new(None);
+static ACTIVE_LANG: RwLock<Option<String>> = RwLock::new(None);
+
+pub fn set_active_lang(lang: Option<String>) {
+    if let Ok(mut g) = ACTIVE_LANG.write() {
+        *g = lang.and_then(|s| edit::i18n::sanitize_lang_code(&s));
+    }
+}
+
+pub fn active_lang() -> Option<String> {
+    ACTIVE_LANG.read().ok().and_then(|g| g.clone())
+}
 
 /// Bộ slide đang mở: giao thức deck:// đọc từ đây (đổi bộ slide không cần tạo lại webview).
 pub type Current = Arc<RwLock<Option<Arc<Deck>>>>;
@@ -148,8 +159,24 @@ fn serve(current: &Current, path: &str, query: Option<&str>, range: Option<&str>
         }
     }
     match resolve(&deck.root, path).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b))) {
-        Some((f, body)) => {
+        Some((f, mut body)) => {
             let ctype = mime(&f);
+            // Vá tạm bản dịch i18n/<lang>.json trong RAM khi xem/trình chiếu (không chạm file gốc).
+            if ctype.starts_with("text/html") {
+                if let Some(lang) = active_lang() {
+                    let rel = percent_decode(path.trim_start_matches('/'));
+                    if let Some(tr) = edit::i18n::load_lang(&deck.root, &lang) {
+                        if let Some(slide_tr) = tr.slides.get(&rel) {
+                            if let Ok(html_src) = String::from_utf8(body.clone()) {
+                                let (patched, applied, _) = edit::i18n::apply_translation_to_html(&html_src, &rel, None, slide_tr);
+                                if applied > 0 {
+                                    body = patched.into_bytes();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let total = body.len();
             if let Some(r) = range {
                 return match parse_byte_range(r, total) {

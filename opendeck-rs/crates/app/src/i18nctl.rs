@@ -1,0 +1,261 @@
+//! Điều khiển Đa ngôn ngữ slide (`i18n/<lang>.json`) không phá huỷ file gốc.
+//! Cho phép bật/tắt ngôn ngữ hiển thị tạm thời trên webview Xem trước & 2 màn hình Trình chiếu,
+//! tạo khung dịch offline (0 token), hoặc gọi AI nhanh dịch hàng loạt theo đúng `(slide.file, block_id)`.
+
+use crate::app::{App, Msg};
+use edit::i18n::{build_template, delete_lang, label_for_lang, list_langs, load_lang, sanitize_lang_code, save_lang, LangSummary};
+use edit::spell::extract_slide_text;
+use iced::Task;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone)]
+pub enum I18nMsg {
+    Open,
+    Close,
+    SelectLang(Option<String>),
+    TargetCode(String),
+    TargetLabel(String),
+    CreateTemplate,
+    TranslateAi,
+    AiDone(Result<(edit::i18n::DeckTranslation, usize, String), String>),
+    DeleteLang(String),
+    OpenFolder,
+}
+
+#[derive(Default)]
+pub struct I18nState {
+    pub open: bool,
+    pub active_lang: Option<String>,
+    pub langs: Vec<LangSummary>,
+    pub stale_counts: HashMap<String, usize>,
+    pub target_code: String,
+    pub target_label: String,
+    pub busy: bool,
+    pub status: String,
+    pub error: String,
+}
+
+impl I18nState {
+    pub fn refresh(&mut self, root: &std::path::Path, slides: &[deck::Slide]) {
+        self.langs = list_langs(root);
+        self.stale_counts.clear();
+        for ls in &self.langs {
+            if let Some(tr) = load_lang(root, &ls.lang) {
+                let mut stale = 0usize;
+                for sl in slides {
+                    if let Some(str_tr) = tr.slides.get(&sl.file) {
+                        if let Ok(raw) = std::fs::read_to_string(root.join(&sl.file)) {
+                            let cur = extract_slide_text(1, &sl.file, &raw, None, None);
+                            if cur.hash != str_tr.hash {
+                                stale += 1;
+                            }
+                        }
+                    }
+                }
+                self.stale_counts.insert(ls.lang.clone(), stale);
+            }
+        }
+        if let Some(cur) = &self.active_lang {
+            if !self.langs.iter().any(|l| &l.lang == cur) {
+                self.active_lang = None;
+                crate::web::set_active_lang(None);
+            }
+        }
+    }
+
+    pub fn reset_for_deck(&mut self) {
+        self.active_lang = None;
+        self.langs.clear();
+        self.stale_counts.clear();
+        self.error.clear();
+        self.status.clear();
+        self.busy = false;
+        crate::web::set_active_lang(None);
+    }
+}
+
+fn extract_deck_slides(d: &deck::Deck) -> Vec<edit::spell::SlideText> {
+    let mut out = Vec::new();
+    for (i, sl) in d.slides.iter().enumerate() {
+        if let Ok(html) = std::fs::read_to_string(d.root.join(&sl.file)) {
+            let meta_title = (!sl.title.trim().is_empty()).then_some(sl.title.as_str());
+            let meta_notes = (!sl.notes.trim().is_empty()).then_some(sl.notes.as_str());
+            out.push(extract_slide_text(i + 1, &sl.file, &html, meta_title, meta_notes));
+        }
+    }
+    out
+}
+
+pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
+    match m {
+        I18nMsg::Open => {
+            a.menu = None;
+            if let Some(d) = &a.deck {
+                a.i18n.refresh(&d.root, &d.slides);
+            }
+            if a.i18n.target_code.is_empty() {
+                a.i18n.target_code = "en".into();
+                a.i18n.target_label = "English".into();
+            }
+            a.i18n.open = true;
+            a.sync()
+        }
+        I18nMsg::Close => {
+            a.i18n.open = false;
+            a.sync()
+        }
+        I18nMsg::SelectLang(lang) => {
+            let norm = lang.and_then(|s| sanitize_lang_code(&s));
+            a.i18n.active_lang = norm.clone();
+            crate::web::set_active_lang(norm.clone());
+            a.i18n.status = match norm {
+                Some(code) => format!("Đang hiển thị bản dịch «{code}» (file gốc giữ nguyên)."),
+                None => "Đã chuyển về ngôn ngữ gốc của bộ slide.".into(),
+            };
+            a.i18n.error.clear();
+            // Buộc nạp lại slide trên webview xem trước / trình chiếu.
+            a.ed.loaded = None;
+            reload_stages(a)
+        }
+        I18nMsg::TargetCode(s) => {
+            let auto_lbl = sanitize_lang_code(&s).map(|c| label_for_lang(&c)).unwrap_or_default();
+            if a.i18n.target_label.is_empty()
+                || edit::i18n::PRESET_LANGS.iter().any(|(_, l)| *l == a.i18n.target_label)
+            {
+                a.i18n.target_label = auto_lbl;
+            }
+            a.i18n.target_code = s;
+            Task::none()
+        }
+        I18nMsg::TargetLabel(s) => {
+            a.i18n.target_label = s;
+            Task::none()
+        }
+        I18nMsg::CreateTemplate => {
+            let Some(d) = a.deck.clone() else { return Task::none() };
+            let slides = extract_deck_slides(&d);
+            let lbl = (!a.i18n.target_label.trim().is_empty()).then_some(a.i18n.target_label.as_str());
+            match build_template(&slides, &a.i18n.target_code, lbl, now_ms()).and_then(|tr| save_lang(&d.root, &tr).map(|_| tr.lang)) {
+                Ok(code) => {
+                    a.i18n.refresh(&d.root, &d.slides);
+                    a.i18n.status = format!("Đã tạo khung i18n/{code}.json (0 token). Bạn có thể tự sửa hoặc bấm Dịch bằng AI.");
+                    a.i18n.error.clear();
+                }
+                Err(e) => a.i18n.error = e,
+            }
+            Task::none()
+        }
+        I18nMsg::TranslateAi => {
+            let Some(d) = a.deck.clone() else { return Task::none() };
+            let Some(code) = sanitize_lang_code(&a.i18n.target_code) else {
+                a.i18n.error = "Mã ngôn ngữ đích không hợp lệ (vd: en, ja, ko, zh, fr).".into();
+                return Task::none();
+            };
+            let slides = extract_deck_slides(&d);
+            if slides.is_empty() {
+                a.i18n.error = "Không tìm thấy chữ nào trong bộ slide.".into();
+                return Task::none();
+            }
+            let svc = a.ai.svc.clone();
+            let rp = ai::router::RouterPrefs {
+                slot_strong: a.prefs.ai_slot_strong(),
+                slot_fast: a.prefs.ai_slot_fast(),
+                auto_route: a.prefs.ai_auto_route(),
+                low_spec_mode: a.prefs.low_spec_mode(),
+                confirm_threshold: a.prefs.ai_confirm_threshold(),
+            };
+            let pref_acc = (!a.ai.account.is_empty()).then(|| a.ai.account.clone());
+            let avail: HashMap<String, Vec<String>> = a
+                .ai
+                .conn
+                .models
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().map(|(mid, _)| mid.clone()).collect()))
+                .collect();
+            let lbl = (!a.i18n.target_label.trim().is_empty()).then(|| a.i18n.target_label.clone());
+            let cancel = ai::CancellationToken::new();
+            a.i18n.busy = true;
+            a.i18n.error.clear();
+            a.i18n.status = format!("Đang dịch {} slide sang «{code}»…", slides.len());
+            Task::perform(
+                async move {
+                    svc.translate_deck(&rp, pref_acc.as_deref(), &avail, slides, code, lbl, cancel).await
+                },
+                |r| Msg::I18n(I18nMsg::AiDone(r)),
+            )
+        }
+        I18nMsg::AiDone(res) => {
+            a.i18n.busy = false;
+            match res {
+                Ok((tr, blocks, model)) => {
+                    if let Some(d) = a.deck.clone() {
+                        match save_lang(&d.root, &tr) {
+                            Ok(_) => {
+                                let code = tr.lang.clone();
+                                a.i18n.active_lang = Some(code.clone());
+                                crate::web::set_active_lang(Some(code.clone()));
+                                a.i18n.refresh(&d.root, &d.slides);
+                                a.i18n.status = format!("Đã dịch {blocks} khối chữ sang «{code}» bằng {model} và bật hiển thị ngay.");
+                                a.i18n.error.clear();
+                                a.ed.loaded = None;
+                                return reload_stages(a);
+                            }
+                            Err(e) => a.i18n.error = e,
+                        }
+                    }
+                }
+                Err(e) => a.i18n.error = e,
+            }
+            Task::none()
+        }
+        I18nMsg::DeleteLang(code) => {
+            if let Some(d) = a.deck.clone() {
+                if let Err(e) = delete_lang(&d.root, &code) {
+                    a.i18n.error = e;
+                } else {
+                    if a.i18n.active_lang.as_deref() == Some(code.as_str()) {
+                        a.i18n.active_lang = None;
+                        crate::web::set_active_lang(None);
+                    }
+                    a.i18n.refresh(&d.root, &d.slides);
+                    a.i18n.status = format!("Đã xoá bản dịch i18n/{code}.json.");
+                    a.i18n.error.clear();
+                    return reload_stages(a);
+                }
+            }
+            Task::none()
+        }
+        I18nMsg::OpenFolder => {
+            if let Some(d) = &a.deck {
+                let dir: PathBuf = edit::i18n::lang_dir(&d.root);
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = open::that_detached(&dir);
+            }
+            Task::none()
+        }
+    }
+}
+
+fn reload_stages(a: &mut App) -> Task<Msg> {
+    let mut ts = vec![a.sync()];
+    for s in [crate::web::Slot::Preview, crate::web::Slot::Cur, crate::web::Slot::Next] {
+        ts.push(crate::web::with(a.main, s, Msg::Ignore, |v| {
+            let _ = v.evaluate_script("location.reload()");
+        }));
+    }
+    if let Some(sh) = &a.showing {
+        ts.push(crate::web::with(sh.audience, crate::web::Slot::Audience, Msg::Ignore, |v| {
+            let _ = v.evaluate_script("location.reload()");
+        }));
+    }
+    Task::batch(ts)
+}

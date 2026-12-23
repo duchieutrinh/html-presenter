@@ -111,6 +111,13 @@ pub fn header(a: &App) -> Element<'_, Msg> {
     }
     let mut right = row![].spacing(8).align_y(Alignment::Center);
     if in_deck {
+        let lang_lbl = a.i18n.active_lang.as_deref().map(|s| format!("Ngôn ngữ: {}", s.to_ascii_uppercase())).unwrap_or_else(|| "Ngôn ngữ".into());
+        right = right.push(
+            button(text(lang_lbl).size(12.5).font(MEDIUM).color(if a.i18n.active_lang.is_some() { p.acc } else { p.ink }))
+                .padding([4, 10])
+                .style(if a.i18n.active_lang.is_some() { rail_on } else { outline })
+                .on_press(Msg::I18n(crate::i18nctl::I18nMsg::Open)),
+        );
         right = right.push(button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center))
             .padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)));
     }
@@ -297,6 +304,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             item(Some(ic::BZIP), "Mở gói .zip / .hpdeck / .pptx…", None, Msg::PickFile),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
             item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
+            item(Some(ic::BTEXT), "Đa ngôn ngữ slide (i18n)…", Some("i18n/<lang>.json · không sửa file gốc"), Msg::I18n(crate::i18nctl::I18nMsg::Open)),
             sep(),
             item(None, "Mở thư mục gói", None, Msg::RevealDeck),
             item(None, "Tải lại gói", Some("Ctrl R"), Msg::ReloadDeck),

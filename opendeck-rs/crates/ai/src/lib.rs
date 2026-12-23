@@ -19,6 +19,7 @@ pub mod deckops;
 pub mod gemini;
 pub mod guard;
 pub mod history;
+pub mod i18n;
 pub mod library;
 pub mod mcp;
 pub mod prompt;

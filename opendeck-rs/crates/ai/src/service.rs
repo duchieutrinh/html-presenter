@@ -1044,6 +1044,97 @@ impl AiService {
         .await
     }
 
+    /// Dịch toàn bộ khối chữ bộ slide sang file sidecar `i18n/<lang>.json` bằng model nhanh/rẻ.
+    /// Tuyệt đối không sửa file HTML gốc trên đĩa.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn translate_deck(
+        &self,
+        router_prefs: &crate::router::RouterPrefs,
+        preferred_account_id: Option<&str>,
+        available_models: &std::collections::HashMap<String, Vec<String>>,
+        slides: Vec<edit::spell::SlideText>,
+        lang: String,
+        label_override: Option<String>,
+        cancel: CancellationToken,
+    ) -> R<(edit::i18n::DeckTranslation, usize, String)> {
+        let all = self.inner.accounts.list();
+        let mut candidates = Vec::with_capacity(all.len());
+        let mut ready_fast_rest = false;
+        let mut ordered = all.clone();
+        ordered.sort_by_key(|a| match a.provider.as_str() {
+            "gemini" => 0,
+            "openai" => 1,
+            "anthropic" => 2,
+            "claude" | "codex" => 3,
+            "ollama" => 4,
+            _ => 5,
+        });
+        for acc in ordered {
+            let is_cli = acc.provider == "claude" || acc.provider == "codex";
+            let is_skip_ollama = acc.provider == "ollama" && (router_prefs.low_spec_mode || acc.base_url.is_none());
+            let in_fast_slot = router_prefs
+                .slot_fast
+                .as_deref()
+                .and_then(|s| s.split("::").next())
+                .is_some_and(|id| id.trim() == acc.id);
+            let logged_in = if is_skip_ollama || (is_cli && ready_fast_rest && !in_fast_slot) {
+                false
+            } else {
+                let ok = self.inner.accounts.status(&acc).await.logged_in;
+                if ok && !is_cli && acc.provider != "ollama" {
+                    ready_fast_rest = true;
+                }
+                ok
+            };
+            candidates.push(crate::router::CandidateAccount {
+                id: acc.id.clone(),
+                provider: acc.provider.clone(),
+                label: acc.label.clone(),
+                model: acc.model.clone(),
+                has_custom_base: acc.base_url.is_some(),
+                logged_in,
+                available_models: available_models.get(&acc.id).cloned().unwrap_or_default(),
+            });
+        }
+        let (mut chosen, model_short) = if let Some(dec) = crate::router::resolve_route(
+            crate::router::TaskTier::Fast,
+            &candidates,
+            router_prefs,
+            preferred_account_id,
+        ) {
+            let mut acc = all.iter().find(|x| x.id == dec.account_id).cloned().ok_or("Không tìm thấy tài khoản AI đã chọn.")?;
+            if let Some(m) = dec.model_override.filter(|s| !s.trim().is_empty()) {
+                acc.model = Some(m);
+            }
+            (acc, dec.model_short)
+        } else {
+            let (acc, _) = self.pick_ai_account(preferred_account_id).await?;
+            let short = crate::router::short_model_name(&acc.provider, acc.model.as_deref());
+            (acc, short)
+        };
+        if chosen.provider == "claude" && chosen.model.is_none() {
+            chosen.model = Some("haiku".into());
+        }
+        let mcp = self.inner.asker_mcp().await?;
+        let bin = self.inner.accounts.bin(&chosen.provider);
+        let env = self.inner.accounts.env(&chosen);
+        let (tr, count) = crate::i18n::run_translate_deck(
+            &chosen,
+            bin,
+            env,
+            &self.inner.cfg.data_dir,
+            self.inner.cfg.gemini_base.as_deref(),
+            &mcp.url,
+            &mcp.token,
+            &slides,
+            &lang,
+            label_override.as_deref(),
+            cancel,
+        )
+        .await?;
+        Ok((tr, count, model_short))
+    }
+
     /// Đồng sáng tạo bản nháp Brand Kit `.odkit` cùng AI (chỉ tạo bản nháp trong RAM để người dùng xem/chỉnh trước khi lưu).
     #[allow(clippy::too_many_arguments)]
     pub async fn generate_brand_kit(
