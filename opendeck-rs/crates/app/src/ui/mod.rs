@@ -1,6 +1,7 @@
 //! Giao diện Iced, chia theo màn như bản Electron.
 
 pub mod ai;
+pub mod collab;
 pub mod connect;
 pub mod guide;
 pub mod deckview;
@@ -48,6 +49,7 @@ pub fn view(a: &App, id: window::Id) -> Element<'_, Msg> {
         if let Some(v) = vault::layer(a) { st = st.push(v); }
     }
     if let Some(st_el) = shell::settings_layer(a) { st = st.push(st_el); }
+    if let Some(cb) = collab::layer(a) { st = st.push(cb); }
     if let Some(ac) = ai::confirm_layer(a) { st = st.push(ac); }
     if let Some(g) = guide::layer(a) { st = st.push(g); }
     if let Some(t) = shell::toast_layer(a) { st = st.push(t); }

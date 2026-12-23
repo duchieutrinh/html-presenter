@@ -12,7 +12,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{any, get, patch};
+use axum::routing::{any, delete, get, patch, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
@@ -28,9 +28,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+pub mod collab;
 pub mod security;
 pub mod store;
 
+use collab::{SqliteSyncEngine, SyncEngine};
+use remote::collab::{ClientCollabCmd, SlideEvent};
 use store::{BlobStore, BusEvent, InMemoryRoomBus, KitQuery, KitRecord, LocalBlobStore, MetadataStore, RoomBus, SkillQuery, SkillRecord, SkillStatus, SqliteMetadataStore};
 
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
@@ -83,6 +86,7 @@ pub struct Relay {
     pub meta: Arc<dyn MetadataStore>,
     pub blobs: Arc<dyn BlobStore>,
     pub bus: Arc<dyn RoomBus>,
+    pub collab: Arc<dyn SyncEngine>,
 }
 
 pub fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
@@ -99,6 +103,10 @@ impl Relay {
         );
         let blobs: Arc<dyn BlobStore> = Arc::new(LocalBlobStore::new(cfg.data_dir.join("blobs")));
         let bus: Arc<dyn RoomBus> = Arc::new(InMemoryRoomBus::new(128));
+        let collab: Arc<dyn SyncEngine> = Arc::new(
+            SqliteSyncEngine::open(&cfg.data_dir.join("collab.db"))
+                .expect("Không khởi tạo được cơ sở dữ liệu cộng tác SQLite"),
+        );
         Arc::new(Relay {
             cfg,
             rooms: Mutex::new(rooms),
@@ -108,6 +116,7 @@ impl Relay {
             meta,
             blobs,
             bus,
+            collab,
         })
     }
 
@@ -194,6 +203,16 @@ pub fn router(r: Arc<Relay>) -> Router {
         .route("/api/rooms/{id}", get(get_room).patch(patch_room).delete(delete_room))
         .route("/api/rooms/{id}/qr.svg", get(room_qr))
         .route("/api/rooms/{id}/host", get(host_ws))
+        .route("/api/rooms/{id}/collab", get(collab_snapshot))
+        .route("/api/rooms/{id}/collab/locks", axum::routing::post(collab_acquire_lock))
+        .route("/api/rooms/{id}/collab/locks/{slide}", delete(collab_release_lock))
+        .route("/api/rooms/{id}/collab/locks/{slide}/request", axum::routing::post(collab_request_unlock))
+        .route("/api/rooms/{id}/collab/comments", axum::routing::post(collab_add_comment))
+        .route("/api/rooms/{id}/collab/comments/{cid}", patch(collab_resolve_comment))
+        .route("/api/rooms/{id}/collab/brief", put(collab_update_brief))
+        .route("/api/rooms/{id}/collab/ai-turns", axum::routing::post(collab_add_ai_turn))
+        .route("/api/rooms/{id}/collab/crdt", axum::routing::post(collab_crdt_update))
+        .route("/api/rooms/{id}/collab/ws", get(collab_ws))
         .merge(skills_route)
         .merge(kits_route)
         .route("/api/skills/{id}", get(get_skill).delete(delete_skill))
@@ -757,6 +776,253 @@ async fn host_session(r: Arc<Relay>, id: String, sock: WebSocket) {
         if hosts.get(&id).is_some_and(|c| Arc::ptr_eq(c, &conn)) { hosts.remove(&id); }
     }
     conn.pending.lock().unwrap().clear();
+    writer.abort();
+}
+
+// ───────────────────── Co-Space-Design Collab API (GĐ 3b) ─────────────────────
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseLockQuery {
+    holder_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CollabWsQuery {
+    key: Option<String>,
+    user_id: Option<String>,
+    name: Option<String>,
+}
+
+async fn collab_snapshot(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    match r.collab.snapshot(&id, now_ms()) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn collab_acquire_lock(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::BAD_REQUEST, "JSON không hợp lệ.") };
+    let Some(slide_index) = v.get("slideIndex").and_then(Value::as_u64).map(|x| x as usize) else {
+        return err(StatusCode::BAD_REQUEST, "Thiếu slideIndex.");
+    };
+    let Some(holder_id) = v.get("holderId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+        return err(StatusCode::BAD_REQUEST, "Thiếu holderId.");
+    };
+    let holder_name = v.get("holderName").and_then(Value::as_str).unwrap_or("Thành viên");
+    match r.collab.acquire_or_renew_lock(&id, slide_index, holder_id, holder_name, now_ms()) {
+        Ok(lock) => Json(lock).into_response(),
+        Err(conflict) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!("Slide {} đang được {} chỉnh sửa.", slide_index + 1, conflict.current.holder_name),
+                "conflict": conflict
+            })),
+        ).into_response(),
+    }
+}
+
+async fn collab_release_lock(
+    State(r): State<Arc<Relay>>,
+    h: HeaderMap,
+    Path((id, slide)): Path<(String, usize)>,
+    Query(q): Query<ReleaseLockQuery>,
+    body: Bytes,
+) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let body_holder = serde_json::from_slice::<Value>(&body).ok()
+        .and_then(|v| v.get("holderId").and_then(Value::as_str).map(str::to_string));
+    let Some(holder_id) = q.holder_id.or(body_holder).filter(|s| !s.trim().is_empty()) else {
+        return err(StatusCode::BAD_REQUEST, "Thiếu holderId.");
+    };
+    match r.collab.release_lock(&id, slide, &holder_id) {
+        Ok(released) => Json(json!({ "released": released })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn collab_request_unlock(
+    State(r): State<Arc<Relay>>,
+    h: HeaderMap,
+    Path((id, slide)): Path<(String, usize)>,
+    body: Bytes,
+) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::BAD_REQUEST, "JSON không hợp lệ.") };
+    let requester_id = v.get("requesterId").and_then(Value::as_str).unwrap_or("");
+    if requester_id.trim().is_empty() { return err(StatusCode::BAD_REQUEST, "Thiếu requesterId.") }
+    let requester_name = v.get("requesterName").and_then(Value::as_str).unwrap_or("Thành viên");
+    let message = v.get("message").and_then(Value::as_str).unwrap_or("");
+    match r.collab.request_unlock(&id, slide, requester_id, requester_name, message, now_ms()) {
+        Ok(req) => (StatusCode::CREATED, Json(req)).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, &e),
+    }
+}
+
+async fn collab_add_comment(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::BAD_REQUEST, "JSON không hợp lệ.") };
+    let slide_index = v.get("slideIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let x = v.get("x").and_then(Value::as_f64).unwrap_or(960.0) as f32;
+    let y = v.get("y").and_then(Value::as_f64).unwrap_or(540.0) as f32;
+    let author_id = v.get("authorId").and_then(Value::as_str).unwrap_or("");
+    let author_name = v.get("authorName").and_then(Value::as_str).unwrap_or("Thành viên");
+    let text = v.get("body").and_then(Value::as_str).unwrap_or("");
+    match r.collab.add_comment(&id, slide_index, x, y, author_id, author_name, text, now_ms()) {
+        Ok(c) => (StatusCode::CREATED, Json(c)).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn collab_resolve_comment(
+    State(r): State<Arc<Relay>>,
+    h: HeaderMap,
+    Path((id, cid)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let resolved = v.get("resolved").and_then(Value::as_bool).unwrap_or(true);
+    match r.collab.resolve_comment(&id, &cid, resolved, now_ms()) {
+        Ok(Some(c)) => Json(c).into_response(),
+        Ok(None) => err(StatusCode::NOT_FOUND, "Không tìm thấy bình luận."),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn collab_update_brief(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::BAD_REQUEST, "JSON không hợp lệ.") };
+    let markdown = v.get("markdown").and_then(Value::as_str).unwrap_or("");
+    let updated_by = v.get("updatedBy").and_then(Value::as_str).unwrap_or("Thành viên");
+    match r.collab.update_brief(&id, markdown, updated_by, now_ms()) {
+        Ok(b) => Json(b).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn collab_add_ai_turn(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::BAD_REQUEST, "JSON không hợp lệ.") };
+    let slide_index = v.get("slideIndex").and_then(Value::as_u64).map(|x| x as usize);
+    let author_name = v.get("authorName").and_then(Value::as_str).unwrap_or("Thành viên");
+    let provider = v.get("provider").and_then(Value::as_str).unwrap_or("");
+    let summary = v.get("summary").and_then(Value::as_str).unwrap_or("");
+    let files_changed = v.get("filesChanged").and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    match r.collab.add_ai_turn(&id, slide_index, author_name, provider, summary, files_changed, now_ms()) {
+        Ok(t) => (StatusCode::CREATED, Json(t)).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn collab_crdt_update(State(r): State<Arc<Relay>>, h: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Err(e) = room_auth(&r, &h, &id) { return e }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::BAD_REQUEST, "JSON không hợp lệ.") };
+    let slide_index = v.get("slideIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let doc_id = v.get("docId").and_then(Value::as_str).unwrap_or("");
+    let update_b64 = v.get("updateB64").and_then(Value::as_str).unwrap_or("");
+    let author_id = v.get("authorId").and_then(Value::as_str).unwrap_or("");
+    match r.collab.publish_crdt_update(&id, slide_index, doc_id, update_b64, author_id, now_ms()) {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn collab_ws(
+    State(r): State<Arc<Relay>>,
+    Path(id): Path<String>,
+    Query(q): Query<CollabWsQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(room) = r.rooms.lock().unwrap().get(&id).cloned() else { return err(StatusCode::NOT_FOUND, "Không có phòng này.") };
+    let key_ok = q.key.as_deref() == Some(room.key.as_str())
+        || (!r.cfg.admin_token.is_empty() && q.key.as_deref() == Some(r.cfg.admin_token.as_str()));
+    if !key_ok { return err(StatusCode::FORBIDDEN, "Sai khoá phòng.") }
+    let uid = q.user_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+    let uname = q.name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Thành viên".into());
+    ws.max_message_size(512 * 1024).on_upgrade(move |sock| collab_session(r, id, uid, uname, sock))
+}
+
+async fn collab_session(r: Arc<Relay>, room_id: String, user_id: String, user_name: String, sock: WebSocket) {
+    let (mut sink, mut stream) = sock.split();
+    let mut rx = r.collab.subscribe(&room_id);
+    let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<SlideEvent>();
+
+    if let Ok(snap) = r.collab.snapshot(&room_id, now_ms()) {
+        let _ = sink.send(Message::Text(serde_json::to_string(&SlideEvent::Snapshot(snap)).unwrap_or_default().into())).await;
+    }
+
+    let writer = tokio::spawn(async move {
+        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        loop {
+            tokio::select! {
+                Ok(ev) = rx.recv() => {
+                    if sink.send(Message::Text(serde_json::to_string(&ev).unwrap_or_default().into())).await.is_err() { break }
+                }
+                Some(ev) = direct_rx.recv() => {
+                    if sink.send(Message::Text(serde_json::to_string(&ev).unwrap_or_default().into())).await.is_err() { break }
+                }
+                _ = ping.tick() => { if sink.send(Message::Ping(Bytes::new())).await.is_err() { break } }
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = stream.next().await {
+        let txt = match msg { Message::Text(t) => t, Message::Close(_) => break, _ => continue };
+        let Ok(cmd) = serde_json::from_str::<ClientCollabCmd>(&txt) else {
+            let _ = direct_tx.send(SlideEvent::Error { message: "Lệnh cộng tác không hợp lệ.".into() });
+            continue;
+        };
+        let now = now_ms();
+        match cmd {
+            ClientCollabCmd::GetSnapshot => {
+                if let Ok(snap) = r.collab.snapshot(&room_id, now) {
+                    let _ = direct_tx.send(SlideEvent::Snapshot(snap));
+                }
+            }
+            ClientCollabCmd::AcquireLock { slide_index } | ClientCollabCmd::HeartbeatLock { slide_index } => {
+                if let Err(conflict) = r.collab.acquire_or_renew_lock(&room_id, slide_index, &user_id, &user_name, now) {
+                    let _ = direct_tx.send(SlideEvent::Error {
+                        message: format!("Slide {} đang do {} giữ khoá.", slide_index + 1, conflict.current.holder_name),
+                    });
+                }
+            }
+            ClientCollabCmd::ReleaseLock { slide_index } => {
+                let _ = r.collab.release_lock(&room_id, slide_index, &user_id);
+            }
+            ClientCollabCmd::RequestUnlock { slide_index, message } => {
+                if let Err(e) = r.collab.request_unlock(&room_id, slide_index, &user_id, &user_name, &message, now) {
+                    let _ = direct_tx.send(SlideEvent::Error { message: e });
+                }
+            }
+            ClientCollabCmd::AddComment { slide_index, x, y, body } => {
+                if let Err(e) = r.collab.add_comment(&room_id, slide_index, x, y, &user_id, &user_name, &body, now) {
+                    let _ = direct_tx.send(SlideEvent::Error { message: e });
+                }
+            }
+            ClientCollabCmd::ResolveComment { comment_id, resolved } => {
+                let _ = r.collab.resolve_comment(&room_id, &comment_id, resolved, now);
+            }
+            ClientCollabCmd::UpdateBrief { markdown } => {
+                let _ = r.collab.update_brief(&room_id, &markdown, &user_name, now);
+            }
+            ClientCollabCmd::PostAiTurn { slide_index, provider, summary, files_changed } => {
+                if let Err(e) = r.collab.add_ai_turn(&room_id, slide_index, &user_name, &provider, &summary, files_changed, now) {
+                    let _ = direct_tx.send(SlideEvent::Error { message: e });
+                }
+            }
+            ClientCollabCmd::CrdtUpdate { slide_index, doc_id, update_b64 } => {
+                if let Err(e) = r.collab.publish_crdt_update(&room_id, slide_index, &doc_id, &update_b64, &user_id, now) {
+                    let _ = direct_tx.send(SlideEvent::Error { message: e });
+                }
+            }
+        }
+    }
     writer.abort();
 }
 

@@ -36,6 +36,7 @@
 //! Đường hầm: [`TunnelManager`] (tải cloudflared, mở Quick Tunnel, URL tự nhập); khi trạng thái đổi app gọi
 //! [`RemoteServer::set_public_base`] với `status.url`.
 
+pub mod collab;
 mod model;
 mod payload;
 pub mod relay;

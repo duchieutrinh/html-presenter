@@ -4,6 +4,7 @@
 
 mod aictl;
 mod app;
+mod collabctl;
 mod jobs;
 mod layout;
 mod library;
