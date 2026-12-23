@@ -94,17 +94,28 @@ pub fn view(a: &App) -> Element<'_, Msg> {
             let sel = i == a.idx;
             let multi = a.multi_slides.contains(&i);
             let btn = button(thumb_face(a, i, tw, false)).padding(1).style(thumb(sel || multi)).on_press(Msg::Select(i));
-            let cell: Element<Msg> = if multi {
-                stack![
-                    btn,
-                    container(
-                        container(text("✓").size(10).font(BOLD).color(iced::Color::WHITE))
-                            .center(16)
-                            .style(panel(p.acc, 999.0, None))
-                    )
-                    .padding(4),
-                ]
-                .into()
+            let badges = super::collab::thumb_badges(a, i);
+            let cell: Element<Msg> = if multi || badges.is_some() {
+                let mut st = stack![btn];
+                if multi {
+                    st = st.push(
+                        container(
+                            container(text("✓").size(10).font(BOLD).color(iced::Color::WHITE))
+                                .center(16)
+                                .style(panel(p.acc, 999.0, None))
+                        )
+                        .padding(4),
+                    );
+                }
+                if let Some(b) = badges {
+                    st = st.push(
+                        container(b)
+                            .height(Length::Fill)
+                            .align_y(Alignment::End)
+                            .padding(4),
+                    );
+                }
+                st.into()
             } else {
                 btn.into()
             };

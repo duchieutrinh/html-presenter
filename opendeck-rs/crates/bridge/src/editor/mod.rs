@@ -31,6 +31,7 @@ mod canvas;
 mod inspect;
 pub mod logic;
 pub mod panel;
+mod pins;
 mod place;
 
 use logic::Rect;
@@ -471,6 +472,7 @@ pub fn boot(search: &str) -> Result<(), JsValue> {
     canvas::boot(&canvas_el)?;
     inspect::boot();
     place::boot();
+    pins::boot();
     inspect::render();
     Ok(())
 }
@@ -532,6 +534,10 @@ pub fn edit_cmd(name: &str, arg_json: &str) {
         }
         "beginPlace" => place::begin(&a),
         "cancelPlace" => place::cancel(true),
+        "setPins" => pins::set_pins(&a),
+        "beginPinMode" => pins::begin_mode(&a),
+        "cancelPinMode" => pins::cancel_mode(true),
+        "focusPin" => pins::focus_pin(&a),
         "captureSel" => {
             let sel = st(|s| s.sel.clone());
             match sel.and_then(|e| id_of(&e).map(|id| (id, e.tag_name()))) {

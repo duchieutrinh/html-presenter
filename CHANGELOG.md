@@ -2,13 +2,19 @@
 
 Mọi thay đổi đáng chú ý của **OpenDeck (HTML Presenter)** được ghi lại tại đây theo định dạng [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/).
 
-> Ghi chú nhánh: Nhánh `rust-rewrite` phát triển bản **OpenDeck Rust (`opendeck-rs/`)** song song với bản Electron `v1.4.0` tham chiếu. Các mục dưới đây phản ánh chính xác toàn bộ thay đổi đã hợp nhất từ **PR #1 đến PR #11** cùng nhánh hiện tại **PR #12**.
+> Ghi chú nhánh: Nhánh `rust-rewrite` phát triển bản **OpenDeck Rust (`opendeck-rs/`)** song song với bản Electron `v1.4.0` tham chiếu. Các mục dưới đây phản ánh chính xác toàn bộ thay đổi đã hợp nhất từ **PR #1 đến PR #11** cùng các nhánh xếp chồng hiện tại **PR #12** và **PR #13**.
 
 ---
 
 ## [2.0.0-rust (Unreleased)] - 2026-12-23
 
 Bản viết lại hoàn chỉnh bằng **Rust (`opendeck-rs/`, 11 crates: `deck`, `present`, `bridge`, `remote`, `gamma`, `capture`, `export`, `edit`, `ai`, `relay`, `opendeck`)**, giao diện gốc **Iced**, webview hệ điều hành (**wry / WebView2 / WebKitGTK**) và nhân chỉnh sửa/trình chiếu biên dịch **Rust → WebAssembly (`crates/bridge`)**.
+
+### Cộng tác trực tiếp trên trình sửa (`Co-Space-Design` v2) — PR #13 (`feat/rs-collab-editor`)
+- **WebSocket thời gian thực phía desktop (`remote::collab`, `collabctl.rs`):** bổ sung `CollabWsStatus`, `CollabWsEvent`, `CollabWsHandle`, `spawn_collab_ws` (tự nối lại theo backoff `1s → 15s`, ping mỗi `20s`, dừng hẳn khi HTTP `403`/`404` hoặc đóng app), hàm thuần `apply_event(&mut CollabSnapshot, &SlideEvent)` và ưu tiên WS kèm fallback HTTP tự động.
+- **Huy hiệu khoá slide & góp ý trên ảnh thu nhỏ (`ui/editview.rs`, `ui/deckview.rs`, `ui/collab.rs`):** gắn huy hiệu góc dưới-trái (`Bạn` xanh lá, `<tên ≤10>` vàng hổ phách, số góp ý đang mở `N` xanh dương) không đè lên dấu chọn nhiều `✓` hay nút rê chuột. Thêm nút **Ghim góp ý** trên `edit_header()` khi đang kết nối và thanh cảnh báo không chặn kèm nút 1 chạm **Xin mở khoá** gọn trong thanh trạng thái cố định `EDIT_STATUS` (`26px`, không xô lệch vùng WebView2 `layout::edit_view`).
+- **Lớp ghim góp ý trực tiếp trên canvas (`edit.html`, `crates/bridge/src/editor/pins.rs`):** thêm `#pinLayer` và `#pinModeLayer` (`#pinModeHint`, `#pinComposer`) tỉ lệ theo `--k`, tự lật thẻ bình luận trái/lên khi sát mép, hỗ trợ lệnh `setPins` / `beginPinMode` / `cancelPinMode` / `focusPin`, IPC `collab-pin-add` / `collab-pin-resolve`, và nhấp toạ độ `(x, y)` trong hộp thoại Cộng tác để nhảy thẳng tới ghim.
+- **Tự đồng bộ `<ghi-nho>` & `AiTurnSummary` hai chiều (`crates/ai/src/service.rs`, `collabctl.rs`, `app.rs`, `ui/collab.rs`):** thêm `AiService::set_brief_from_shared(upd, emit)` (tránh vòng lặp phản xạ WS), bộ chuyển đổi hai chiều `format_local_brief` ↔ `parse_shared_brief_markdown`, công tắc **Tự đồng bộ `<ghi-nho>` & lượt AI**, và **sửa lỗi `LoadLastAiTurn`** (`crates/ai` lưu lượt AI với `role == "ai"` và chữ trong `parts[t=="text"]`, không phải `role == "assistant"`).
 
 ### Đa ngôn ngữ slide không phá huỷ & ổn định Windows / Fullscreen — PR #12 (`feat/rs-i18n-slides`)
 - **File dịch sidecar `i18n/<lang>.json` (`edit::i18n`, `ai::i18n`, `web.rs`, `i18nctl.rs`, `ui/i18n.rs`):** tạo khung dịch 0 token giữ nguyên 100% file HTML gốc, hỗ trợ dịch bằng AI theo từng ngôn ngữ (`en`, `ja`, `ko`, `zh`...), trình sửa bản dịch song ngữ ngay trong ứng dụng (không tự mở trình soạn thảo JSON bên ngoài).

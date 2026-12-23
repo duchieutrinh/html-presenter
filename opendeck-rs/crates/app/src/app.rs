@@ -699,7 +699,7 @@ impl App {
         true
     }
 
-    fn edit_js(&self, js: String) -> Task<Msg> { web::with(self.main, Slot::Edit, Msg::Ignore, move |v| { let _ = v.evaluate_script(&js); }) }
+    pub(crate) fn edit_js(&self, js: String) -> Task<Msg> { web::with(self.main, Slot::Edit, Msg::Ignore, move |v| { let _ = v.evaluate_script(&js); }) }
 
     /// Nạp slide đang chọn vào khung sửa.
     fn edit_load(&mut self, select: &str) -> Task<Msg> {
@@ -768,7 +768,18 @@ impl App {
                 if name == "edit:slides" { if let Some(i) = r["select"].as_u64() { self.idx = i as usize } }
                 self.edit_js(web::call("rpc_reply", &[id.into(), r.to_string().into()]))
             }
-            "edit-loaded" => { Task::none() }
+            "edit-loaded" => crate::collabctl::sync_pins_to_editor(self),
+            "collab-pin-add" => {
+                let x = v["x"].as_f64().unwrap_or(960.0) as f32;
+                let y = v["y"].as_f64().unwrap_or(240.0) as f32;
+                let body = v["body"].as_str().unwrap_or("").to_string();
+                crate::collabctl::handle(self, crate::collabctl::CollabMsg::PinCommentAt { x, y, body })
+            }
+            "collab-pin-resolve" => {
+                let comment_id = v["commentId"].as_str().unwrap_or("").to_string();
+                let resolved = v["resolved"].as_bool().unwrap_or(true);
+                crate::collabctl::handle(self, crate::collabctl::CollabMsg::ResolvePin { comment_id, resolved })
+            }
             "edit-sel" => { self.ed.sel_label = v["label"].as_str().unwrap_or("").to_string(); Task::none() }
             "status" => { self.ed.sel_label = v["text"].as_str().unwrap_or("").to_string(); Task::none() }
             "component-saved" => {
@@ -885,18 +896,30 @@ impl App {
     fn ai_event(&mut self, e: ai::AiEvent) -> Task<Msg> {
         match e {
             ai::AiEvent::Ui(u) => {
+                let mut follow = Vec::new();
                 match &u {
-                    ai::UiEvent::Running { on: true } => crate::ui::vault::reset_ai_turn(self),
-                    ai::UiEvent::Running { on: false } => crate::ui::vault::refresh_ai_suggestions(self),
+                    ai::UiEvent::Running { on: true } => {
+                        crate::ui::vault::reset_ai_turn(self);
+                        self.collab.pending_ai_files.clear();
+                    }
+                    ai::UiEvent::Running { on: false } => {
+                        crate::ui::vault::refresh_ai_suggestions(self);
+                    }
                     _ => {}
                 }
                 if let Some(t) = self.ai.on_ui(&u) { self.toast(t) }
-                Task::none()
+                match &u {
+                    ai::UiEvent::Running { on: false } => follow.push(crate::collabctl::on_ai_turn_finished(self)),
+                    ai::UiEvent::Brief { .. } => follow.push(crate::collabctl::on_local_brief_changed(self)),
+                    _ => {}
+                }
+                Task::batch(follow)
             }
             ai::AiEvent::Changed(files) => {
                 // Nếu đang chạy lượt AI (gồm cả tạo bộ mới bằng create_deck), ghi nhận file để gợi ý HTML/SVG đẹp (0 token)
                 if self.ai.running {
                     crate::ui::vault::scan_ai_changed(self, &files);
+                    crate::collabctl::record_ai_files(self, &files);
                 }
                 // trợ lý đã sửa file: đọc lại bộ slide, ảnh nhỏ, khung sửa
                 let Some(d) = self.deck.clone() else { return Task::none() };
@@ -1324,7 +1347,7 @@ impl App {
                 // đang trình chiếu: nút đóng kết thúc buổi chiếu; còn lại: thoát app
                 WinAct::Close => if self.showing.is_some() { self.end_show() } else { self.update(Msg::CloseRequested(self.main)) },
             },
-            Msg::CloseRequested(id) if id == self.main => { web::drop_all(); iced::exit() }
+            Msg::CloseRequested(id) if id == self.main => { self.collab.close_ws(); web::drop_all(); iced::exit() }
             Msg::CloseRequested(id) => if self.showing.as_ref().is_some_and(|s| s.audience == id) { self.end_show() } else { window::close(id) },
             Msg::CloseAudience(id) => window::close(id),
             Msg::Ignore => Task::none(),
@@ -2108,7 +2131,7 @@ impl App {
         }
         t.push(self.ac_poll());
         self.gamma_poll();
-        t.push(crate::collabctl::tick_heartbeat(self));
+        t.push(crate::collabctl::tick(self));
         crate::ui::diff_review::tick_status(self);
         if self.ed.notes_at.is_some_and(|at| at.elapsed() > Duration::from_millis(800)) { self.save_notes() }
         if self.ed.saved.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) { self.ed.saved = None }

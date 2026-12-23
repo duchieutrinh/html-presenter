@@ -5,8 +5,44 @@
 use super::style::*;
 use crate::app::{App, Msg};
 use crate::collabctl::CollabMsg;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Column, Space};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, scrollable, stack, text, text_input, Column, Space};
 use iced::{Alignment, Border, Color, Element, Length};
+
+/// Huy hiệu nhỏ góc dưới-trái của ảnh thu nhỏ slide (tránh đè `✓` góc trên-trái và nút hover góc trên-phải).
+pub fn thumb_badges(a: &App, i: usize) -> Option<Element<'_, Msg>> {
+    if !a.collab.connected {
+        return None;
+    }
+    let p = pal();
+    let lock = a.collab.lock_on(i);
+    let open_cnt = a.collab.open_comment_count(i);
+    if lock.is_none() && open_cnt == 0 {
+        return None;
+    }
+    let mut r = row![].spacing(4).align_y(Alignment::Center);
+    if let Some(l) = lock {
+        let mine = l.holder_id == a.collab.user_id;
+        let lbl: String = if mine {
+            "Bạn".into()
+        } else {
+            l.holder_name.chars().take(10).collect()
+        };
+        let bg = if mine { p.ok } else { rgb(0xd97706) };
+        r = r.push(
+            container(text(lbl).size(9.5).font(BOLD).color(Color::WHITE))
+                .padding([1, 5])
+                .style(panel(bg, 4.0, None)),
+        );
+    }
+    if open_cnt > 0 {
+        r = r.push(
+            container(text(format!("{open_cnt}")).size(9.5).font(BOLD).color(Color::WHITE))
+                .padding([1, 5])
+                .style(panel(p.blue, 999.0, None)),
+        );
+    }
+    Some(r.into())
+}
 
 pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     if !a.collab.open {
@@ -22,7 +58,8 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
         column![
             text("Cộng tác phòng (Co-Space-Design)").size(17).font(BOLD).color(p.ink),
             text(if cs.connected {
-                format!("Đang nối phòng {} · Slide {}", cs.room_id.to_ascii_uppercase(), slide + 1)
+                let mode = if cs.ws_online { "WS trực tiếp" } else { "HTTP dự phòng" };
+                format!("Đang nối phòng {} ({mode}) · Slide {}", cs.room_id.to_ascii_uppercase(), slide + 1)
             } else {
                 "Kết nối qua máy chủ opendeck-relay để khoá slide, ghim góp ý và chia sẻ <ghi-nho>".into()
             })
@@ -148,9 +185,12 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
                         row![
                             column![
                                 row![
-                                    text(format!("({:.0}, {:.0})", c.x, c.y)).size(11).font(BOLD).color(tag_col),
+                                    button(text(format!("({:.0}, {:.0})", c.x, c.y)).size(11).font(BOLD).color(tag_col))
+                                        .padding([0, 2])
+                                        .style(flat)
+                                        .on_press(Msg::Collab(CollabMsg::FocusPin(cid.clone()))),
                                     text(format!("· {}", c.author_name)).size(11).color(p.muted),
-                                ].spacing(5),
+                                ].spacing(4).align_y(Alignment::Center),
                                 text(c.body.clone()).size(12.5).color(if c.resolved { p.muted2 } else { p.ink }),
                             ].spacing(2).width(Length::Fill),
                             button(text(if c.resolved { "Mở lại" } else { "Xong" }).size(11.5)).padding([4, 10]).style(small).on_press(Msg::Collab(CollabMsg::ToggleComment(cid, next_res))),
@@ -162,8 +202,9 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
         let comments_box = column![
             row![
                 text(format!("GÓP Ý GHIM SLIDE {} (1920×1080)", slide + 1)).size(11).font(BOLD).color(p.muted).width(Length::Fill),
-                button(text("Mọi slide →").size(11).color(p.muted)).padding(0).style(flat).on_press(Msg::Collab(CollabMsg::Refresh)),
-            ],
+                button(text("Chấm ghim trên slide").size(11).font(SEMI).color(p.acc)).padding([2, 8]).style(outline).on_press(Msg::Collab(CollabMsg::StartPinMode)),
+                button(text("Làm mới").size(11).color(p.muted)).padding(0).style(flat).on_press(Msg::Collab(CollabMsg::Refresh)),
+            ].spacing(8).align_y(Alignment::Center),
             c_list,
             row![
                 text_input("x", &cs.comment_x).on_input(|s| Msg::Collab(CollabMsg::CommentX(s))).width(64).padding([6, 8]).size(12).style(input),
@@ -186,11 +227,15 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
                 .padding([7, 10])
                 .size(12.5)
                 .style(input),
-            if let Some(b) = &cs.snapshot.brief {
-                text(format!("Cập nhật gần nhất bởi {}", b.updated_by)).size(11).color(p.muted2)
-            } else {
-                text("Chưa có <ghi-nho> chung trên phòng.").size(11).color(p.muted2)
-            },
+            row![
+                if let Some(b) = &cs.snapshot.brief {
+                    text(format!("Cập nhật gần nhất bởi {}", b.updated_by)).size(11).color(p.muted2)
+                } else {
+                    text("Chưa có <ghi-nho> chung trên phòng.").size(11).color(p.muted2)
+                },
+                Space::new().width(Length::Fill),
+                checkbox(cs.auto_sync).label("Tự đồng bộ <ghi-nho> & lượt AI").size(13).text_size(11.5).on_toggle(|on| Msg::Collab(CollabMsg::ToggleAutoSync(on))),
+            ].spacing(8).align_y(Alignment::Center),
         ].spacing(6);
         body = body.push(container(brief_card).width(Length::Fill).padding(12).style(panel(p.surface2, 10.0, Some(p.line))));
 

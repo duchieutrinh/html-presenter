@@ -29,7 +29,7 @@ Bản viết lại hoàn chỉnh của **OpenDeck (HTML Presenter)** bằng Rust
 - **Đa ngôn ngữ slide không phá huỷ (`i18n/<lang>.json`):** tạo khung dịch 0 token, trình sửa song ngữ ngay trong app, bật/tắt ngôn ngữ mở cho từng khán giả trên trang `/watch`.
 - **Trình sửa slide & Tạo nhanh 0 token:** 5 mẫu slide chuẩn, kéo/đặt thành phần trực tiếp `(x, y)` trên canvas, tự đề xuất khối HTML đẹp/SVG từ slide hoặc AI vào **Kho tài sản offline**.
 - **Team Brand Kits (`.odkit`) & AI Brand Kit Studio:** quản lý kho tài liệu và bộ nhận diện thương hiệu ngay trên thanh rail co dãn Trái/Phải.
-- **Co-Space-Design:** cộng tác phòng slide qua `opendeck-relay` với khoá theo slide, góp ý ghim theo toạ độ `(x, y)`, `<ghi-nho>` chung và tóm tắt lượt AI.
+- **Co-Space-Design:** cộng tác phòng slide thời gian thực qua WebSocket (`opendeck-relay`, tự nối lại + fallback HTTP) với khoá theo slide (kèm huy hiệu trên ảnh thu nhỏ & thanh **Xin mở khoá**), chấm ghim góp ý trực tiếp `(x, y)` trên canvas (`#pinLayer` / `#pinModeLayer`), tự đồng bộ `<ghi-nho>` chung và `AiTurnSummary` hai chiều.
 
 ## Dựng trên Windows 10/11
 
