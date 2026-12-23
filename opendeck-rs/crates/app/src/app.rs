@@ -1037,8 +1037,16 @@ impl App {
             None if self.selftest.is_some() => window::Position::Specific(iced::Point::new(self.size.width + 20.0, 0.0)),
             None => window::Position::Centered,
         };
-        let size = Size::new(1280.0, 720.0);
-        let (id, open) = window::open(window::Settings { size, position, decorations: false, exit_on_close_request: false, ..Default::default() });
+        let single = target.is_none();
+        let size = if single && self.selftest.is_none() { Size::new(1024.0, 576.0) } else { Size::new(1280.0, 720.0) };
+        let (id, open) = window::open(window::Settings {
+            size,
+            position,
+            // 1 màn hình: mở cửa sổ khán giả có khung kéo/thu gọn rõ ràng để không đè kịt & tránh glitch Fullscreen trên Windows
+            decorations: single && self.selftest.is_none(),
+            exit_on_close_request: false,
+            ..Default::default()
+        });
         self.showing = Some(Showing { show: Show::new(total, from, Instant::now()), audience: id, audience_size: size, audience_ready: false, typed_at: None, audience_hidden: false });
         self.ppop = None;
         Task::batch([open.then(|id| measure(id, Msg::AudienceOpened(id))), self.sync()])
@@ -1070,10 +1078,15 @@ impl App {
         if s.show.swapped != was_swapped {
             let id = s.audience;
             if single {
-                // một màn hình: Tab ẩn/hiện cửa sổ chiếu để xem màn người trình bày
+                // một màn hình: Tab ẩn/hiện cửa sổ khán giả mượt, không ép Fullscreen gây race/đen WebView2
                 s.audience_hidden = !s.audience_hidden;
-                if s.audience_hidden { t.push(window::minimize(id, true)); t.push(window::gain_focus(self.main)); }
-                else { t.push(window::minimize(id, false)); t.push(window::set_mode(id, window::Mode::Fullscreen)); t.push(window::gain_focus(id)); }
+                if s.audience_hidden {
+                    t.push(window::minimize(id, true));
+                    t.push(window::gain_focus(self.main));
+                } else {
+                    t.push(window::minimize(id, false));
+                    t.push(window::gain_focus(id));
+                }
             } else {
                 self.prefs.set_swapped(!self.prefs.swapped());
                 self.save_prefs();
@@ -1234,9 +1247,13 @@ impl App {
             Msg::AudienceOpened(id) => {
                 let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) else { return Task::none() };
                 s.audience_ready = true;
-                // màn ảo khi tự kiểm tra không có trình quản lý cửa sổ: toàn màn hình sẽ kéo cửa sổ về góc
-                let full = if self.selftest.is_some() { Task::none() } else { window::set_mode(id, window::Mode::Fullscreen) };
-                Task::batch([full, window::gain_focus(id), self.sync()])
+                let single = monitors::list().len() < 2;
+                // Chỉ ép Fullscreen khi có màn phụ thật (tránh đè đen lên màn diễn giả & race bounds trên Windows 1 màn hình)
+                if self.selftest.is_some() || single {
+                    Task::batch([window::gain_focus(id), self.sync()])
+                } else {
+                    Task::batch([window::set_mode(id, window::Mode::Fullscreen), window::gain_focus(id), self.sync()])
+                }
             }
             Msg::Win(w) => match w {
                 WinAct::Drag => window::drag(self.main),

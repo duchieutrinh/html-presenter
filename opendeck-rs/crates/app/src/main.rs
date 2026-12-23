@@ -35,6 +35,13 @@ fn title(a: &App, id: iced::window::Id) -> String {
 }
 
 fn main() -> iced::Result {
+    // Trên Windows, wgpu (DX12) dễ xung đột DirectComposition/WS_CHILD với WebView2 con,
+    // gây kẹt khung hình cũ, vùng đen chữ L và cắt popup trên màn người trình bày.
+    // Mặc định dùng tiny-skia (softbuffer) ổn định; vẫn ghi đè được qua biến môi trường ICED_BACKEND=wgpu.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("ICED_BACKEND").is_none() {
+        std::env::set_var("ICED_BACKEND", "tiny-skia");
+    }
     let mut d = iced::daemon(App::boot, App::update, ui::view).default_font(ui::style::UI);
     for f in ui::style::FONTS { d = d.font(f); }
     d.title(title)

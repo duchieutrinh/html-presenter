@@ -30,6 +30,11 @@ pub enum I18nMsg {
     TranslateAi,
     AiDone(Result<(edit::i18n::DeckTranslation, usize, String), String>),
     DeleteLang(String),
+    EditLang(String),
+    EditSelectSlide(usize),
+    EditBlock(String, String),
+    SaveEditing,
+    CloseEditor,
     OpenFile(String),
     OpenFolder,
 }
@@ -46,6 +51,11 @@ pub struct I18nState {
     pub stale_counts: HashMap<String, usize>,
     pub target_code: String,
     pub target_label: String,
+    /// Trình soạn thảo bản dịch trực tiếp ngay trong app (không tự mở trình soạn thảo ngoài).
+    pub editing: Option<edit::i18n::DeckTranslation>,
+    pub edit_slide: usize,
+    pub edit_dirty: bool,
+    pub source_blocks: HashMap<String, Vec<edit::spell::TextBlock>>,
     pub busy: bool,
     pub status: String,
     pub error: String,
@@ -63,6 +73,10 @@ impl Default for I18nState {
             stale_counts: HashMap::new(),
             target_code: String::new(),
             target_label: String::new(),
+            editing: None,
+            edit_slide: 0,
+            edit_dirty: false,
+            source_blocks: HashMap::new(),
             busy: false,
             status: String::new(),
             error: String::new(),
@@ -134,6 +148,10 @@ impl I18nState {
         self.audience_configured = false;
         self.langs.clear();
         self.stale_counts.clear();
+        self.editing = None;
+        self.edit_slide = 0;
+        self.edit_dirty = false;
+        self.source_blocks.clear();
         self.error.clear();
         self.status.clear();
         self.busy = false;
@@ -236,16 +254,21 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
             }
             let lbl = (!a.i18n.target_label.trim().is_empty()).then_some(a.i18n.target_label.as_str());
             match build_template(&slides, &a.i18n.target_code, lbl, now_ms())
-                .and_then(|tr| save_lang(&d.root, &tr).map(|path| (tr.lang, tr.slides.len(), path)))
+                .and_then(|tr| save_lang(&d.root, &tr).map(|_| tr))
             {
-                Ok((code, slide_n, path)) => {
+                Ok(tr) => {
+                    let code = tr.lang.clone();
+                    let slide_n = tr.slides.len();
                     a.i18n.refresh(&d.root, &d.slides);
                     a.i18n.audience_allowed.insert(code.clone());
-                    let msg = format!("Đã tạo i18n/{code}.json ({slide_n} slide · {total_blocks} khối · 0 token)");
+                    a.i18n.source_blocks = slides.into_iter().map(|s| (s.file, s.blocks)).collect();
+                    a.i18n.edit_slide = a.idx.min(d.slides.len().saturating_sub(1));
+                    a.i18n.editing = Some(tr);
+                    a.i18n.edit_dirty = false;
+                    let msg = format!("Đã tạo khung i18n/{code}.json ({slide_n} slide · {total_blocks} khối) — chỉnh trực tiếp bên dưới!");
                     a.i18n.status = msg.clone();
                     a.i18n.error.clear();
                     a.toast(msg);
-                    let _ = open::that_detached(&path);
                     return a.sync();
                 }
                 Err(e) => {
@@ -253,6 +276,71 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
                     a.i18n.error = e;
                 }
             }
+            Task::none()
+        }
+        I18nMsg::EditLang(code) => {
+            let Some(d) = a.deck.clone() else { return Task::none() };
+            let Some(tr) = load_lang(&d.root, &code) else {
+                a.i18n.error = format!("Không đọc được gói i18n/{code}.json.");
+                return Task::none();
+            };
+            let slides = extract_deck_slides(&d);
+            a.i18n.source_blocks = slides.into_iter().map(|s| (s.file, s.blocks)).collect();
+            a.i18n.edit_slide = a.idx.min(d.slides.len().saturating_sub(1));
+            a.i18n.editing = Some(tr);
+            a.i18n.edit_dirty = false;
+            a.i18n.status = format!("Đang sửa trực tiếp bản dịch «{}».", code.to_ascii_uppercase());
+            a.i18n.error.clear();
+            Task::none()
+        }
+        I18nMsg::EditSelectSlide(idx) => {
+            a.i18n.edit_slide = idx;
+            Task::none()
+        }
+        I18nMsg::EditBlock(bid, val) => {
+            if let (Some(d), Some(tr)) = (&a.deck, a.i18n.editing.as_mut()) {
+                if let Some(sl) = d.slides.get(a.i18n.edit_slide) {
+                    let entry = tr.slides.entry(sl.file.clone()).or_insert_with(|| edit::i18n::SlideTranslation {
+                        hash: String::new(),
+                        blocks: std::collections::BTreeMap::new(),
+                    });
+                    entry.blocks.insert(bid, val);
+                    a.i18n.edit_dirty = true;
+                }
+            }
+            Task::none()
+        }
+        I18nMsg::SaveEditing => {
+            let (Some(d), Some(mut tr)) = (a.deck.clone(), a.i18n.editing.clone()) else {
+                return Task::none();
+            };
+            tr.updated_ms = now_ms();
+            match save_lang(&d.root, &tr) {
+                Ok(_) => {
+                    let code = tr.lang.clone();
+                    a.i18n.edit_dirty = false;
+                    a.i18n.active_lang = Some(code.clone());
+                    a.i18n.audience_allowed.insert(code.clone());
+                    crate::web::set_active_translation(Some(tr.clone()));
+                    a.i18n.editing = Some(tr);
+                    a.i18n.refresh(&d.root, &d.slides);
+                    let msg = format!("Đã lưu i18n/{code}.json & áp dụng hiển thị ngay!");
+                    a.i18n.status = msg.clone();
+                    a.i18n.error.clear();
+                    a.toast(msg);
+                    a.ed.loaded = None;
+                    return refresh_stage_iframes(a);
+                }
+                Err(e) => {
+                    a.i18n.error = e.clone();
+                    a.toast(e);
+                }
+            }
+            Task::none()
+        }
+        I18nMsg::CloseEditor => {
+            a.i18n.editing = None;
+            a.i18n.edit_dirty = false;
             Task::none()
         }
         I18nMsg::TranslateAi => {
