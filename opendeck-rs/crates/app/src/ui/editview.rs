@@ -60,6 +60,14 @@ fn slide_list(a: &App) -> Element<'_, Msg> {
                 .padding(iced::Padding { top: 9.0, left: 32.0, bottom: 0.0, right: 0.0 }),
             );
         }
+        if let Some(badges) = super::collab::thumb_badges(a, i) {
+            st = st.push(
+                container(badges)
+                    .height(Length::Fill)
+                    .align_y(Alignment::End)
+                    .padding(iced::Padding { top: 0.0, left: 32.0, bottom: 9.0, right: 0.0 }),
+            );
+        }
         if a.hover_strip == Some(i) {
             st = st.push(container(row![
                 small_icon(ic::VEDUP, "Nhân bản", Msg::SlideAct("dup", i)),
@@ -172,11 +180,58 @@ pub fn view(a: &App) -> Element<'_, Msg> {
         ].into()
     };
     let saved = a.ed.saved.as_ref().map(|(t, _)| t.clone()).unwrap_or_default();
-    let status = container(row![
-        text(a.ed.sel_label.clone()).size(11.5).color(p.muted2),
-        Space::new().width(Length::Fill),
-        text(saved).size(11.5).color(p.ok),
-    ]).padding([0, 12]).height(EDIT_STATUS).width(Length::Fill).align_y(Alignment::Center).style(fill(p.bg));
+    let other_lock = if a.collab.connected { a.collab.is_locked_by_other(a.idx) } else { None };
+    let status: Element<'_, Msg> = if let Some(lock) = other_lock {
+        let unlock_btn = button(text("Xin mở khoá").size(11.0).font(SEMI).color(Color::WHITE))
+            .padding([2, 8])
+            .style(|_, s| iced::widget::button::Style {
+                background: Some(if matches!(s, iced::widget::button::Status::Hovered) {
+                    rgba(0xffffff, 0.28)
+                } else {
+                    rgba(0xffffff, 0.18)
+                }.into()),
+                text_color: Color::WHITE,
+                border: iced::Border {
+                    color: rgba(0xffffff, 0.35),
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(Msg::Collab(crate::collabctl::CollabMsg::RequestUnlock(a.idx)));
+        let mut r = row![
+            text(format!("⚠ {} đang giữ khoá Slide {} — tránh sửa trùng", lock.holder_name, a.idx + 1))
+                .size(11.5)
+                .font(SEMI)
+                .color(Color::WHITE),
+            unlock_btn,
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if !saved.is_empty() {
+            r = r.push(text(saved).size(11.0).color(rgba(0xffffff, 0.9)));
+        }
+        container(r)
+            .padding([0, 12])
+            .height(EDIT_STATUS)
+            .width(Length::Fill)
+            .align_y(Alignment::Center)
+            .style(fill(rgb(0xd97706)))
+            .into()
+    } else {
+        container(row![
+            text(a.ed.sel_label.clone()).size(11.5).color(p.muted2),
+            Space::new().width(Length::Fill),
+            text(saved).size(11.5).color(p.ok),
+        ])
+        .padding([0, 12])
+        .height(EDIT_STATUS)
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .style(fill(p.bg))
+        .into()
+    };
     column![body.push(container(center).width(Length::Fill).height(Length::Fill)).height(Length::Fill), status].into()
 }
 

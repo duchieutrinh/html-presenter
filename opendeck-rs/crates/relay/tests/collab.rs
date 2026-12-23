@@ -1,5 +1,8 @@
 use relay::{router, Config, Relay};
-use remote::collab::{CollabSnapshot, SlideEvent, LOCK_TIMEOUT_MS};
+use remote::collab::{
+    apply_event, spawn_collab_ws, ClientCollabCmd, CollabSnapshot, CollabWsEvent, CollabWsStatus,
+    SlideEvent, LOCK_TIMEOUT_MS,
+};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -222,4 +225,103 @@ async fn collab_per_slide_lock_comments_brief_ai_turn_and_isolation() {
     let stolen = relay.collab.acquire_or_renew_lock(id2, 3, "u-b", "Bình", t0 + LOCK_TIMEOUT_MS).unwrap();
     assert_eq!(stolen.holder_id, "u-b");
     assert_eq!(stolen.version, 2);
+}
+
+#[tokio::test]
+async fn collab_ws_two_clients_live_sync() {
+    let (base, _relay, _dir) = spawn_relay().await;
+    let client = reqwest::Client::new();
+    let r: Value = client
+        .post(format!("{base}/api/rooms"))
+        .bearer_auth("adm-collab")
+        .json(&json!({ "name": "Phòng WS" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = r["id"].as_str().unwrap().to_string();
+    let key = r["key"].as_str().unwrap().to_string();
+
+    let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel::<CollabWsEvent>();
+    let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel::<CollabWsEvent>();
+
+    let h1 = spawn_collab_ws(base.clone(), id.clone(), key.clone(), "u1".into(), "Minh".into(), move |ev| {
+        let _ = tx1.send(ev);
+    });
+    let h2 = spawn_collab_ws(base.clone(), id.clone(), key.clone(), "u2".into(), "Lan".into(), move |ev| {
+        let _ = tx2.send(ev);
+    });
+
+    async fn wait_online(rx: &mut tokio::sync::mpsc::UnboundedReceiver<CollabWsEvent>) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(ev) = rx.recv().await {
+                if matches!(ev, CollabWsEvent::Status(CollabWsStatus::Online)) {
+                    return;
+                }
+            }
+            panic!("WS closed before Online");
+        })
+        .await
+        .expect("timeout waiting Online");
+    }
+
+    wait_online(&mut rx1).await;
+    wait_online(&mut rx2).await;
+
+    let mut snap2 = CollabSnapshot::default();
+    async fn wait_for(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<CollabWsEvent>,
+        snap: &mut CollabSnapshot,
+        pred: fn(&CollabSnapshot) -> bool,
+    ) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(ev) = rx.recv().await {
+                if let CollabWsEvent::Event(se) = ev {
+                    apply_event(snap, &se);
+                    if pred(snap) {
+                        return;
+                    }
+                }
+            }
+            panic!("WS closed before predicate matched");
+        })
+        .await
+        .expect("timeout waiting event");
+    }
+
+    // Minh khoá slide 1
+    assert!(h1.send(ClientCollabCmd::AcquireLock { slide_index: 1 }));
+    wait_for(&mut rx2, &mut snap2, |s| s.locks.iter().any(|l| l.slide_index == 1 && l.holder_id == "u1")).await;
+
+    // Minh thêm bình luận ghim
+    assert!(h1.send(ClientCollabCmd::AddComment {
+        slide_index: 1,
+        x: 420.0,
+        y: 260.0,
+        body: "Rút gọn tiêu đề".into(),
+    }));
+    wait_for(&mut rx2, &mut snap2, |s| s.comments.len() == 1).await;
+    let cid = snap2.comments[0].id.clone();
+
+    // Lan đánh dấu xong bình luận
+    assert!(h2.send(ClientCollabCmd::ResolveComment { comment_id: cid, resolved: true }));
+    wait_for(&mut rx2, &mut snap2, |s| s.comments.iter().any(|c| c.resolved)).await;
+
+    // Minh cập nhật <ghi-nho> chung
+    assert!(h1.send(ClientCollabCmd::UpdateBrief { markdown: "- **Mục tiêu:** Demo WS".into() }));
+    wait_for(&mut rx2, &mut snap2, |s| s.brief.as_ref().is_some_and(|b| b.markdown.contains("Demo WS"))).await;
+
+    // Minh đăng tóm tắt lượt AI
+    assert!(h1.send(ClientCollabCmd::PostAiTurn {
+        slide_index: Some(1),
+        provider: "gemini".into(),
+        summary: "Căn đều 3 thẻ KPI".into(),
+        files_changed: vec!["slides/02.html".into()],
+    }));
+    wait_for(&mut rx2, &mut snap2, |s| s.ai_turns.len() == 1).await;
+
+    h1.close();
+    h2.close();
 }

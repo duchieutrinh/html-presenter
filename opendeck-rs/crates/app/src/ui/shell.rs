@@ -87,6 +87,16 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
             .padding([4, 10])
             .style(if a.collab.open { rail_on } else { outline })
             .on_press(Msg::Collab(crate::collabctl::CollabMsg::Open)),
+        if a.collab.connected {
+            Element::from(
+                button(text("Ghim góp ý").size(12.5).font(MEDIUM).color(rgb(0xd97706)))
+                    .padding([4, 10])
+                    .style(outline)
+                    .on_press(Msg::Collab(crate::collabctl::CollabMsg::StartPinMode)),
+            )
+        } else {
+            Space::new().width(0).into()
+        },
         Space::new().width(4),
         button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center)).padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)),
     ].spacing(4).align_y(Alignment::Center);

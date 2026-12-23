@@ -62,6 +62,26 @@ input,select,textarea{font:inherit;color:inherit;user-select:text;-webkit-user-s
 .placeLayer{position:absolute;inset:0;display:none;pointer-events:auto;cursor:crosshair;background:rgba(37,99,235,.04);z-index:20}
 .placeGhost{position:absolute;display:none;align-items:center;justify-content:center;border:calc(2px * var(--k,1)) dashed #3b82f6;background:rgba(37,99,235,.32);color:#fff;text-shadow:0 calc(1px * var(--k,1)) calc(3px * var(--k,1)) rgba(15,23,42,.65);font:600 calc(13px * var(--k,1))/1.25 system-ui,sans-serif;border-radius:calc(8px * var(--k,1));pointer-events:none;text-align:center;padding:calc(6px * var(--k,1))}
 .placeHint{position:absolute;left:50%;top:calc(14px * var(--k,1));transform:translateX(-50%);max-width:94%;background:rgba(15,23,42,.9);color:#fff;font:600 calc(12px * var(--k,1))/1.3 system-ui,sans-serif;padding:calc(6px * var(--k,1)) calc(14px * var(--k,1));border-radius:999px;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 calc(4px * var(--k,1)) calc(14px * var(--k,1)) rgba(0,0,0,.28)}
+/* ghim góp ý cộng tác (Co-Space-Design) */
+.pinLayer{position:absolute;inset:0;pointer-events:none;z-index:16}
+.pinDot{position:absolute;width:calc(24px * var(--k,1));height:calc(24px * var(--k,1));margin-left:calc(-12px * var(--k,1));margin-top:calc(-12px * var(--k,1));border-radius:999px;border:calc(2px * var(--k,1)) solid #fff;background:#d97706;color:#fff;font:700 calc(11px * var(--k,1))/1 system-ui,sans-serif;display:flex;align-items:center;justify-content:center;pointer-events:auto;cursor:pointer;box-shadow:0 calc(2px * var(--k,1)) calc(8px * var(--k,1)) rgba(15,23,42,.4);padding:0}
+.pinDot.resolved{background:#16a34a;opacity:.85}
+.pinDot.active{transform:scale(1.18);box-shadow:0 0 0 calc(3px * var(--k,1)) rgba(217,119,6,.45),0 calc(4px * var(--k,1)) calc(12px * var(--k,1)) rgba(15,23,42,.48)}
+.pinCard{position:absolute;width:calc(250px * var(--k,1));background:rgba(15,23,42,.95);color:#f8fafc;border:calc(1px * var(--k,1)) solid rgba(148,163,184,.35);border-radius:calc(10px * var(--k,1));padding:calc(10px * var(--k,1)) calc(12px * var(--k,1));pointer-events:auto;box-shadow:0 calc(8px * var(--k,1)) calc(24px * var(--k,1)) rgba(0,0,0,.44);font:500 calc(12px * var(--k,1))/1.4 system-ui,sans-serif;z-index:18}
+.pinCardHead{display:flex;align-items:center;justify-content:space-between;gap:calc(8px * var(--k,1));margin-bottom:calc(4px * var(--k,1));font-size:calc(11px * var(--k,1));color:#cbd5e1}
+.pinCardHead b{color:#fff;font-weight:700}
+.pinCardBody{white-space:pre-wrap;word-break:break-word;color:#f1f5f9;margin-bottom:calc(8px * var(--k,1))}
+.pinCardFoot{display:flex;align-items:center;justify-content:space-between;gap:calc(8px * var(--k,1))}
+.pinCardBtn{border:calc(1px * var(--k,1)) solid rgba(255,255,255,.3);background:rgba(255,255,255,.12);color:#fff;border-radius:calc(6px * var(--k,1));padding:calc(4px * var(--k,1)) calc(10px * var(--k,1));font:600 calc(11px * var(--k,1))/1.2 system-ui,sans-serif;cursor:pointer}
+.pinCardBtn:hover{background:rgba(255,255,255,.22)}
+.pinModeLayer{position:absolute;inset:0;display:none;pointer-events:auto;cursor:crosshair;background:rgba(217,119,6,.06);z-index:22}
+.pinModeHint{position:absolute;left:50%;top:calc(14px * var(--k,1));transform:translateX(-50%);max-width:94%;background:rgba(15,23,42,.92);color:#fff;font:600 calc(12px * var(--k,1))/1.3 system-ui,sans-serif;padding:calc(6px * var(--k,1)) calc(14px * var(--k,1));border-radius:999px;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 calc(4px * var(--k,1)) calc(14px * var(--k,1)) rgba(0,0,0,.3)}
+.pinComposer{position:absolute;display:none;flex-direction:column;gap:calc(8px * var(--k,1));width:calc(280px * var(--k,1));background:rgba(15,23,42,.96);color:#f8fafc;border:calc(1px * var(--k,1)) solid rgba(245,158,11,.6);border-radius:calc(10px * var(--k,1));padding:calc(10px * var(--k,1)) calc(12px * var(--k,1));pointer-events:auto;cursor:default;box-shadow:0 calc(10px * var(--k,1)) calc(28px * var(--k,1)) rgba(0,0,0,.48)}
+.pinComposerHead{display:flex;align-items:center;justify-content:space-between;font:700 calc(12px * var(--k,1))/1.2 system-ui,sans-serif;color:#fcd34d}
+.pinComposerHead button{border:0;background:none;color:#cbd5e1;font-size:calc(16px * var(--k,1));line-height:1;padding:0 calc(4px * var(--k,1));cursor:pointer}
+#pinText{width:100%;box-sizing:border-box;border:calc(1px * var(--k,1)) solid rgba(148,163,184,.45);border-radius:calc(6px * var(--k,1));background:rgba(30,41,59,.95);color:#f8fafc;padding:calc(6px * var(--k,1)) calc(8px * var(--k,1));font:500 calc(12px * var(--k,1))/1.35 system-ui,sans-serif;resize:none;user-select:text;-webkit-user-select:text}
+.pinComposerFoot{display:flex;align-items:center;justify-content:space-between;font-size:calc(11px * var(--k,1));color:#cbd5e1}
+#pinSaveBtn{border:0;background:#d97706;color:#fff;border-radius:calc(6px * var(--k,1));padding:calc(5px * var(--k,1)) calc(14px * var(--k,1));font:700 calc(11.5px * var(--k,1))/1.2 system-ui,sans-serif;cursor:pointer}
 /* khối dùng chung (data-shared) */
 .sel.shared{outline-color:#7c3aed}
 .sel.shared .tag{background:#7c3aed}
@@ -134,6 +154,21 @@ input,select,textarea{font:inherit;color:inherit;user-select:text;-webkit-user-s
       <div class="placeLayer" id="placeLayer">
         <div class="placeHint" id="placeHint"></div>
         <div class="placeGhost" id="placeGhost"></div>
+      </div>
+      <div class="pinLayer" id="pinLayer"></div>
+      <div class="pinModeLayer" id="pinModeLayer">
+        <div class="pinModeHint" id="pinModeHint"></div>
+        <div class="pinComposer" id="pinComposer">
+          <div class="pinComposerHead">
+            <span id="pinComposerTitle">Ghim góp ý mới</span>
+            <button type="button" id="pinCancelBtn" aria-label="Đóng">×</button>
+          </div>
+          <textarea id="pinText" rows="3" placeholder="Nhập góp ý tại vị trí này…"></textarea>
+          <div class="pinComposerFoot">
+            <span id="pinCoords"></span>
+            <button type="button" id="pinSaveBtn">Ghim</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

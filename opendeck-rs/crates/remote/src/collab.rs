@@ -2,7 +2,12 @@
 //! Dùng chung giữa `opendeck` (app desktop) và `opendeck-relay` (máy chủ phòng).
 //! Phong bì [`SlideEvent`] có sẵn nhánh [`SlideEvent::CrdtUpdate`] để nâng cấp thẳng lên `yrs`/Yjs sau này.
 
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
 
 /// Chu kỳ app gửi heartbeat gia hạn khoá slide (ms).
 pub const LOCK_HEARTBEAT_MS: i64 = 15_000;
@@ -219,6 +224,195 @@ pub fn collab_ws_url(base_url: &str, room_id: &str, room_key: &str, user_id: &st
         enc(user_id),
         enc(user_name),
     )
+}
+
+/// Trạng thái đường kết nối WebSocket phòng cộng tác.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollabWsStatus {
+    Connecting,
+    Online,
+    Offline(String),
+    Fatal(String),
+}
+
+/// Sự kiện phát từ luồng nền WebSocket về ứng dụng desktop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CollabWsEvent {
+    Status(CollabWsStatus),
+    Event(SlideEvent),
+}
+
+/// Tay cầm gửi lệnh lên WebSocket cộng tác và ngắt kết nối an toàn.
+#[derive(Debug, Clone)]
+pub struct CollabWsHandle {
+    tx: mpsc::UnboundedSender<ClientCollabCmd>,
+    abort: tokio::task::AbortHandle,
+}
+
+impl CollabWsHandle {
+    /// Gửi lệnh qua WS đang mở. Trả về `false` nếu luồng nền đã dừng.
+    pub fn send(&self, cmd: ClientCollabCmd) -> bool {
+        self.tx.send(cmd).is_ok()
+    }
+
+    /// Ngắt kết nối WS và huỷ vòng lặp tự nối lại.
+    pub fn close(&self) {
+        self.abort.abort();
+    }
+}
+
+/// Áp một [`SlideEvent`] vào [`CollabSnapshot`] cục bộ (thuần hàm, dễ kiểm thử).
+pub fn apply_event(snap: &mut CollabSnapshot, ev: &SlideEvent) {
+    match ev {
+        SlideEvent::Snapshot(next) => *snap = next.clone(),
+        SlideEvent::LockAcquire { lock } => {
+            if let Some(cur) = snap.locks.iter_mut().find(|l| l.slide_index == lock.slide_index) {
+                *cur = lock.clone();
+            } else {
+                snap.locks.push(lock.clone());
+            }
+        }
+        SlideEvent::LockRelease { slide_index, holder_id, .. } => {
+            snap.locks.retain(|l| !(l.slide_index == *slide_index && l.holder_id == *holder_id));
+        }
+        SlideEvent::LockRequest { request } => {
+            if let Some(cur) = snap.lock_requests.iter_mut().find(|r| r.id == request.id) {
+                *cur = request.clone();
+            } else {
+                snap.lock_requests.push(request.clone());
+                if snap.lock_requests.len() > 50 {
+                    let drop_n = snap.lock_requests.len() - 50;
+                    snap.lock_requests.drain(0..drop_n);
+                }
+            }
+        }
+        SlideEvent::CommentAdd { comment } => {
+            if let Some(cur) = snap.comments.iter_mut().find(|c| c.id == comment.id) {
+                *cur = comment.clone();
+            } else {
+                snap.comments.push(comment.clone());
+            }
+        }
+        SlideEvent::CommentResolve { comment_id, resolved, resolved_ms, .. } => {
+            if let Some(c) = snap.comments.iter_mut().find(|c| c.id == *comment_id) {
+                c.resolved = *resolved;
+                c.resolved_ms = *resolved_ms;
+            }
+        }
+        SlideEvent::BriefUpdate { brief } => {
+            snap.brief = Some(brief.clone());
+        }
+        SlideEvent::AiTurnSummary { turn } => {
+            if !snap.ai_turns.iter().any(|t| t.id == turn.id) {
+                snap.ai_turns.push(turn.clone());
+                if snap.ai_turns.len() > 50 {
+                    let drop_n = snap.ai_turns.len() - 50;
+                    snap.ai_turns.drain(0..drop_n);
+                }
+            }
+        }
+        SlideEvent::CrdtUpdate { .. } | SlideEvent::Error { .. } => {}
+    }
+}
+
+/// Mở kết nối WebSocket phòng cộng tác chạy nền:
+/// tự nối lại theo backoff `1s → 15s`, gửi ping mỗi `20s`, dừng hẳn khi gặp HTTP `403`/`404` hoặc gọi `handle.close()`.
+pub fn spawn_collab_ws(
+    base_url: String,
+    room_id: String,
+    room_key: String,
+    user_id: String,
+    user_name: String,
+    on_event: impl Fn(CollabWsEvent) + Send + Sync + 'static,
+) -> CollabWsHandle {
+    let (tx, mut rx) = mpsc::unbounded_channel::<ClientCollabCmd>();
+    let on_event = Arc::new(on_event);
+    let url = collab_ws_url(&base_url, &room_id, &room_key, &user_id, &user_name);
+
+    let join = tokio::spawn(async move {
+        let mut wait = 1u64;
+        loop {
+            on_event(CollabWsEvent::Status(CollabWsStatus::Connecting));
+            match tokio_tungstenite::connect_async(url.as_str()).await {
+                Ok((ws, _)) => {
+                    wait = 1;
+                    on_event(CollabWsEvent::Status(CollabWsStatus::Online));
+                    let (mut sink, mut stream) = ws.split();
+                    let mut ping = tokio::time::interval(Duration::from_secs(20));
+                    // Bỏ qua tick đầu tiên phát ngay lập tức
+                    ping.tick().await;
+                    let mut closed_by_caller = false;
+                    let why = loop {
+                        tokio::select! {
+                            cmd = rx.recv() => {
+                                match cmd {
+                                    Some(c) => {
+                                        let raw = serde_json::to_string(&c).unwrap_or_default();
+                                        if sink.send(Message::Text(raw.into())).await.is_err() {
+                                            break "Mất đường gửi lên máy chủ cộng tác.".to_string();
+                                        }
+                                    }
+                                    None => {
+                                        closed_by_caller = true;
+                                        let _ = sink.send(Message::Close(None)).await;
+                                        break "Đã ngắt kết nối.".to_string();
+                                    }
+                                }
+                            }
+                            msg = stream.next() => {
+                                match msg {
+                                    Some(Ok(Message::Text(t))) => {
+                                        if let Ok(ev) = serde_json::from_str::<SlideEvent>(&t) {
+                                            on_event(CollabWsEvent::Event(ev));
+                                        }
+                                    }
+                                    Some(Ok(Message::Ping(p))) => {
+                                        let _ = sink.send(Message::Pong(p)).await;
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => {
+                                        break "Máy chủ đóng kết nối cộng tác.".to_string();
+                                    }
+                                    Some(Err(e)) => {
+                                        break format!("Lỗi luồng cộng tác: {e}");
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ = ping.tick() => {
+                                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                                    break "Hết kết nối ping cộng tác.".to_string();
+                                }
+                            }
+                        }
+                    };
+                    on_event(CollabWsEvent::Status(CollabWsStatus::Offline(why)));
+                    if closed_by_caller {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    use tokio_tungstenite::tungstenite::Error::Http;
+                    let fatal = match &e {
+                        Http(r) if r.status() == 403 => Some("Sai khoá phòng cộng tác (403).".to_string()),
+                        Http(r) if r.status() == 404 => Some("Không tìm thấy phòng cộng tác trên máy chủ (404).".to_string()),
+                        _ => None,
+                    };
+                    if let Some(msg) = fatal {
+                        on_event(CollabWsEvent::Status(CollabWsStatus::Fatal(msg)));
+                        break;
+                    }
+                    on_event(CollabWsEvent::Status(CollabWsStatus::Offline(format!("Không nối được WS cộng tác: {e}"))));
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            wait = (wait * 2).min(15);
+        }
+    });
+
+    CollabWsHandle {
+        tx,
+        abort: join.abort_handle(),
+    }
 }
 
 /// Client HTTP gọn cho app desktop kết nối API cộng tác của `opendeck-relay`.
@@ -498,5 +692,79 @@ mod tests {
         assert!(url.contains("key=k%2Dsecret"));
         assert!(url.contains("userId=u%201"));
         assert!(url.contains("name=Minh%20Anh"));
+    }
+
+    #[test]
+    fn apply_event_updates_locks_comments_brief_and_ai_turns() {
+        let mut snap = CollabSnapshot::default();
+        let lock = SlideLock {
+            room_id: "R1".into(),
+            slide_index: 2,
+            holder_id: "u1".into(),
+            holder_name: "Minh".into(),
+            acquired_ms: 100,
+            expires_ms: 45_100,
+            version: 1,
+        };
+        apply_event(&mut snap, &SlideEvent::LockAcquire { lock: lock.clone() });
+        assert_eq!(snap.locks.len(), 1);
+        assert_eq!(snap.locks[0].holder_name, "Minh");
+
+        // Renew replaces in-place
+        let mut renewed = lock;
+        renewed.version = 2;
+        renewed.expires_ms = 60_000;
+        apply_event(&mut snap, &SlideEvent::LockAcquire { lock: renewed });
+        assert_eq!(snap.locks.len(), 1);
+        assert_eq!(snap.locks[0].version, 2);
+
+        // Wrong holder does not release
+        apply_event(&mut snap, &SlideEvent::LockRelease { room_id: "R1".into(), slide_index: 2, holder_id: "u2".into() });
+        assert_eq!(snap.locks.len(), 1);
+        apply_event(&mut snap, &SlideEvent::LockRelease { room_id: "R1".into(), slide_index: 2, holder_id: "u1".into() });
+        assert!(snap.locks.is_empty());
+
+        let c = PinnedComment {
+            id: "c1".into(),
+            room_id: "R1".into(),
+            slide_index: 2,
+            x: 400.0,
+            y: 300.0,
+            author_id: "u2".into(),
+            author_name: "Lan".into(),
+            body: "Đổi màu tiêu đề".into(),
+            resolved: false,
+            created_ms: 200,
+            resolved_ms: None,
+        };
+        apply_event(&mut snap, &SlideEvent::CommentAdd { comment: c });
+        assert_eq!(snap.comments.len(), 1);
+        apply_event(&mut snap, &SlideEvent::CommentResolve {
+            room_id: "R1".into(),
+            comment_id: "c1".into(),
+            resolved: true,
+            resolved_ms: Some(300),
+        });
+        assert!(snap.comments[0].resolved);
+        assert_eq!(snap.comments[0].resolved_ms, Some(300));
+
+        apply_event(&mut snap, &SlideEvent::BriefUpdate {
+            brief: SharedBrief { room_id: "R1".into(), markdown: "- **Mục tiêu:** Pitch".into(), updated_by: "Minh".into(), updated_ms: 400 },
+        });
+        assert_eq!(snap.brief.as_ref().unwrap().updated_by, "Minh");
+
+        let turn = AiTurnSummary {
+            id: "t1".into(),
+            room_id: "R1".into(),
+            slide_index: Some(1),
+            author_name: "Minh".into(),
+            provider: "gemini".into(),
+            summary: "Tối ưu bố cục 3 cột".into(),
+            files_changed: vec!["slides/02.html".into()],
+            created_ms: 500,
+        };
+        apply_event(&mut snap, &SlideEvent::AiTurnSummary { turn: turn.clone() });
+        apply_event(&mut snap, &SlideEvent::AiTurnSummary { turn });
+        assert_eq!(snap.ai_turns.len(), 1);
     }
 }

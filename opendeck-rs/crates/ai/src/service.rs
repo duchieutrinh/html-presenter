@@ -739,6 +739,21 @@ impl AiService {
         out
     }
 
+    /// Cập nhật `<ghi-nho>` từ phòng cộng tác (`emit = false` để tránh vòng lặp phản xạ WS).
+    pub fn set_brief_from_shared(&self, upd: &Value, emit: bool) -> C::Brief {
+        let i = &self.inner;
+        let mut st = i.st.lock().unwrap();
+        let (k, _) = i.now(&mut st);
+        let b = i.book(&mut st, &k);
+        b.brief = C::fix_brief(Some(upd));
+        let out = b.brief.clone();
+        i.store(&mut st, &k);
+        if emit {
+            i.emit(UiEvent::Brief { key: k });
+        }
+        out
+    }
+
     // ───── một lượt ─────
 
     /// Gửi yêu cầu. Trợ lý đang làm thì xếp hàng → {queued: true}.
@@ -1763,5 +1778,41 @@ impl Inner {
         }
         self.emit(UiEvent::Reset);
         Ok(dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deckops::{FileDeck, NoScreens};
+
+    #[test]
+    fn set_brief_from_shared_respects_emit_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AiConfig {
+            data_dir: tmp.path().join("ai"),
+            decks_dir: tmp.path().join("decks"),
+            can_install: false,
+            gemini_base: None,
+            home_dir: Some(tmp.path().join("home")),
+        };
+        let svc = AiService::new(cfg, Arc::new(FileDeck::new()), Arc::new(NoScreens));
+        let mut rx = svc.events();
+
+        let b = svc.set_brief_from_shared(
+            &json!({
+                "goal": "Pitch Series A",
+                "audience": "Nhà đầu tư",
+                "items": [{ "kind": "constraint", "text": "Tối đa 12 slide" }]
+            }),
+            false,
+        );
+        assert_eq!(b.goal, "Pitch Series A");
+        assert_eq!(b.audience, "Nhà đầu tư");
+        assert_eq!(b.items.len(), 1);
+        assert!(rx.try_recv().is_err(), "emit = false không được phát UiEvent::Brief");
+
+        svc.set_brief_from_shared(&json!({ "goal": "Cập nhật có emit" }), true);
+        assert!(matches!(rx.try_recv(), Ok(AiEvent::Ui(UiEvent::Brief { .. }))));
     }
 }
