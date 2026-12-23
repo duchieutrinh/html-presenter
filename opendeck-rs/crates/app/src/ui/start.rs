@@ -247,7 +247,7 @@ fn videos(a: &App) -> Element<'_, Msg> {
     if a.videos.is_empty() {
         col = col.push(container(text("Chưa có video nào. Mở một bộ slide rồi bấm “Tạo video”.").size(14).color(pl.muted2)).padding(24).width(Length::Fill).style(panel(pl.surface, 14.0, Some(pl.line))));
     } else {
-        let avail = (a.size.width - crate::layout::RAIL - 48.0).min(960.0);
+        let avail = (a.size.width - a.rail_w - 48.0).min(960.0);
         let cols = (((avail + 18.0) / (270.0 + 18.0)).floor() as usize).max(1);
         let mut grid = Column::new().spacing(18);
         for ch in a.videos.chunks(cols) {
