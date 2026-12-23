@@ -30,7 +30,7 @@ pub enum DragSplit { Rail, DeckLeft, EditLeft, EditRight, Notes }
 
 /// Menu thả xuống trên thanh trên.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Menu { File, Export, Add, Ai, Theme, EFile, EEdit, EView }
+pub enum Menu { File, Export, Add, Ai, EFile, EEdit, EView }
 
 /// Popup trên thanh của màn người trình bày.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +149,7 @@ pub struct App {
     pub rail_w: f32,
     pub rail_right: bool,
     pub settings_open: bool,
+    pub template_kit: Option<String>,
     pub deck_left_ratio: f32,
     pub edit_left_ratio: f32,
     pub edit_right_ratio: f32,
@@ -214,6 +215,9 @@ pub enum Msg {
     SettingsOpen(bool),
     SetRailSide(bool),
     SetRailWidth(f32),
+    PickTemplateKit(Option<String>),
+    NewFromTemplate(String),
+    PlaceComp(String, String),
     ToggleSide,
     PickFolder,
     PickFile,
@@ -396,9 +400,10 @@ impl App {
         let mut app = App {
             main, size, dirs, prefs, page: Page::Start, menu: None, side, library: vec![], videos: vec![], confirm_remove: None, spec_open: false,
             deck: None, deck_path: None, current: Arc::new(RwLock::new(None)), idx: 0, thumbs: vec![], showing: None, ppop: None,
-            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, rail_w, rail_right, settings_open: false, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
+            timer_custom: String::new(), error: None, toast: None, ai_text: text_editor::Content::new(), ai_files: vec![], notes_size, notes_ratio, rail_w, rail_right, settings_open: false, template_kit: None, deck_left_ratio, edit_left_ratio, edit_right_ratio, drag_split: None, hover_split: None,
             export: None, remote: Remote::new(&bin_dir), ai: crate::aictl::AiUi::new(&ai_data, &ai_decks), spell: crate::ui::diff_review::SpellState::default(), skills: crate::ui::skills::SkillState::default(), vault: crate::ui::vault::VaultState::default(), multi_slides: std::collections::BTreeSet::new(), select_anchor: None, shift: false, ctrl: false, gm: GammaUi::new(&gm_data, &gm_decks, gm_sel), guide: None, guide_first: false, confirm_video: None, hover_deck: None, hover_strip: None, ed: EditState { left: LeftTab::Slides, right: RightTab::Props, undo: false, redo: false, ready: false, loaded: None, sel_label: String::new(), saved: None, notes: text_editor::Content::new(), notes_file: None, notes_at: None, notes_state: String::new(), comps: vec![] }, engage: Engage::default(), copilot: Default::default(), export_cancel: None, thumb_gen: 0, thumb_cancel: None, thumb_error_shown: false, jobs_tx, jobs_rx, main_ready: false, scales: HashMap::new(), views: HashMap::new(), tx, rx, selftest,
         };
+        app.vault.installed_kits = ai::brandkit::list_installed_kits(&app.dirs.data);
         app.remote.relay_url = app.prefs.relay_url();
         app.remote.relay_token = app.prefs.relay_token();
         app.refresh_library();
@@ -1282,6 +1287,42 @@ impl App {
                 self.prefs.set_rail_width(self.rail_w);
                 self.save_prefs();
                 self.sync()
+            }
+            Msg::PickTemplateKit(id) => {
+                self.template_kit = id;
+                Task::none()
+            }
+            Msg::NewFromTemplate(tpl_id) => {
+                let palette = self.template_kit.as_deref().and_then(|kid| {
+                    self.vault
+                        .installed_kits
+                        .iter()
+                        .find(|k| k.manifest.id == kid)
+                        .map(|k| {
+                            let fallback = deck::templates::TEMPLATES.iter().find(|t| t.id == tpl_id).map(|t| t.accent_hex).unwrap_or("#d35230");
+                            deck::templates::palette_from_brand(&k.manifest.colors, &k.manifest.fonts, fallback)
+                        })
+                });
+                match deck::templates::create_deck_from_template(&self.dirs.decks, &tpl_id, None, palette) {
+                    Ok(dir) => {
+                        self.refresh_library();
+                        Task::batch([self.open(dir), Task::done(Msg::EditOpen)])
+                    }
+                    Err(e) => {
+                        self.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            Msg::PlaceComp(id, name) => {
+                let js = web::call(
+                    "edit_cmd",
+                    &[
+                        "beginPlace".into(),
+                        serde_json::json!({"kind": "comp", "id": id, "label": name}).to_string().into(),
+                    ],
+                );
+                self.edit_js(js)
             }
             Msg::ToggleSide => { self.side = !self.side; self.prefs.set_bool("noSide", !self.side); self.save_prefs(); self.sync() }
             Msg::PickFolder => { self.menu = None; Task::batch([self.sync(), Task::perform(async { rfd::AsyncFileDialog::new().set_title("Mở thư mục bộ slide").pick_folder().await.map(|h| h.path().to_path_buf()) }, Msg::Picked)]) }

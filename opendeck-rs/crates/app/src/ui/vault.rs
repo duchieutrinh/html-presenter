@@ -51,6 +51,7 @@ pub enum VaultMsg {
     FormBody(text_editor::Action),
     FormSave,
     Insert(String),
+    PlaceAt(String),
     DeleteAsk(String),
     DeleteConfirm(String),
     ExportPack,
@@ -567,6 +568,38 @@ pub fn update(a: &mut App, msg: VaultMsg) -> iced::Task<Msg> {
                     }
                 }
             }
+        }
+        VaultMsg::PlaceAt(id) => {
+            if a.deck.is_none() || a.page != Page::Edit {
+                a.vault.error = Some("Mở màn Chỉnh sửa để chọn vị trí đặt trực tiếp trên slide.".into());
+                return iced::Task::none();
+            }
+            let v = Vault::new(&a.dirs.data);
+            let Ok(item) = v.find(&id) else {
+                a.vault.error = Some("Không tìm thấy tài sản trong Kho.".into());
+                return iced::Task::none();
+            };
+            if item.kind == VaultKind::Image {
+                return update(a, VaultMsg::Insert(id));
+            }
+            let Ok(content) = v.read_text(&id) else {
+                a.vault.error = Some("Không đọc được nội dung tài sản.".into());
+                return iced::Task::none();
+            };
+            if let Err(e) = ai::guard::check_vault_fragment(kind_key(item.kind), &content) {
+                a.vault.error = Some(e);
+                return iced::Task::none();
+            }
+            let html = vault::prepare_insert_html(item.kind, &content);
+            a.vault.open = false;
+            let js = crate::web::call(
+                "edit_cmd",
+                &[
+                    "beginPlace".into(),
+                    serde_json::json!({"kind": "html", "html": html, "label": item.name}).to_string().into(),
+                ],
+            );
+            iced::Task::batch([a.sync(), crate::web::with(a.main, crate::web::Slot::Edit, Msg::Ignore, move |w| { let _ = w.evaluate_script(&js); })])
         }
         VaultMsg::DeleteAsk(id) => {
             a.vault.del_sure = Some(id);
@@ -1265,7 +1298,8 @@ fn asset_card<'a>(a: &'a App, it: &'a VaultItem) -> Element<'a, Msg> {
         .on_press(if del_sure { Msg::Vault(VaultMsg::DeleteConfirm(it.id.clone())) } else { Msg::Vault(VaultMsg::DeleteAsk(it.id.clone())) });
 
     let actions = row![
-        button(text("Chèn").size(11.5).font(SEMI)).padding([4, 11]).style(ink_pill).on_press(Msg::Vault(VaultMsg::Insert(it.id.clone()))),
+        button(text("Chèn").size(11.5).font(SEMI)).padding([4, 9]).style(ink_pill).on_press(Msg::Vault(VaultMsg::Insert(it.id.clone()))),
+        button(text("Đặt…").size(11.5).font(SEMI)).padding([4, 8]).style(outline).on_press(Msg::Vault(VaultMsg::PlaceAt(it.id.clone()))),
         button(text("Sửa").size(11.0).color(p.blue)).padding([3, 6]).style(flat).on_press(Msg::Vault(VaultMsg::EditMeta(it.id.clone()))),
         Space::new().width(Length::Fill),
         del_btn,

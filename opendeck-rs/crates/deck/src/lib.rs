@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 mod literal;
 mod package;
 mod pptx;
+pub mod templates;
 mod text;
 pub mod vault;
 pub use text::{extract_notes, extract_title, html_to_text};
