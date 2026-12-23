@@ -114,6 +114,11 @@
         <button id="bReactToggle">Cảm xúc bay</button>
       </div>
     </div>
+    <div class="sec" id="i18nBox" style="display:none">
+      <h4>Đa ngôn ngữ khán giả</h4>
+      <button id="bI18nToggle" class="cpBtn" style="margin-bottom:6px">🌐 Mở chọn ngôn ngữ</button>
+      <div id="i18nLangs" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    </div>
     <div class="sec" id="pollBox" style="display:none">
       <h4 id="pollTitle">Bình chọn</h4>
       <div class="seg2">
@@ -196,6 +201,20 @@
     $('bReactToggle').classList.toggle('on', !!state.reactionsOn);
     $('bReactToggle').textContent = (state.reactionsOn ? '✓ ' : '') + (en ? 'Reactions' : 'Cảm xúc bay');
 
+    const allLangs = Array.isArray(state.i18nAllLangs) ? state.i18nAllLangs : [];
+    const allowedCodes = new Set((Array.isArray(state.i18nLangs) ? state.i18nLangs : []).map(l => l.code));
+    if (allLangs.length > 0) {
+      $('i18nBox').style.display = 'flex';
+      $('bI18nToggle').classList.toggle('on', !!state.i18nOpen);
+      $('bI18nToggle').textContent = (state.i18nOpen ? '✓ ' : '') + (en ? 'Audience Language Picker' : 'Cho khán giả chọn ngôn ngữ');
+      $('i18nLangs').innerHTML = allLangs.map(l => {
+        const on = allowedCodes.has(l.code);
+        return '<button data-lang="' + esc(l.code) + '" class="' + (on ? 'on' : '') + '" style="padding:6px 10px;border-radius:999px;font-size:12px">' + (on ? '✓ ' : '') + esc(l.label) + '</button>';
+      }).join('');
+    } else {
+      $('i18nBox').style.display = 'none';
+    }
+
     if (state.poll) {
       $('pollBox').style.display = 'flex';
       $('pollTitle').textContent = (en ? 'Poll: ' : 'Bình chọn: ') + state.poll.question;
@@ -276,6 +295,11 @@
   };
   $('bCpRun').onclick = () => cmd(state && state.copilot && state.copilot.running ? 'copilotCancel' : 'copilotRun');
   $('bCpClear').onclick = () => cmd('copilotClear');
+  $('bI18nToggle').onclick = () => cmd('i18nToggle');
+  $('i18nLangs').onclick = e => {
+    const b = e.target.closest('[data-lang]'); if (!b) return;
+    cmd('i18nAllow', b.dataset.lang);
+  };
   $('cpList').onclick = e => {
     const b = e.target.closest('[data-cp]'); if (!b) return;
     if (b.dataset.cp === 'spot') cmd('qaSpotlight', b.dataset.qid);

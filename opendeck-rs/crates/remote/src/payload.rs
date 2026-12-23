@@ -62,6 +62,8 @@ pub(crate) fn audience_payload(rev: u64, draw_seq: u64, s: &Snapshot, deck: Opti
             "qaOpen": s.qa_open,
             "reactionsOn": s.reactions_on,
             "lang": if s.lang.is_empty() { "vi" } else { s.lang.as_str() },
+            "i18nOpen": s.i18n_open,
+            "i18nLangs": if s.i18n_open { s.i18n_langs.as_slice() } else { &[] },
             "qaList": qa,
             "poll": poll,
         },

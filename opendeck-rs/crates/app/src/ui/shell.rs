@@ -75,6 +75,14 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
     let redo = icon_btn_pos(ic::BREDO, "Làm lại (Ctrl/⌘⇧Z)", a.ed.redo.then(|| Msg::EditCmd("redo", serde_json::Value::Null)), tooltip::Position::Left);
     let right = row![
         undo, redo, Space::new().width(6),
+        {
+            let lang_lbl = a.i18n.active_lang.as_deref().map(|s| format!("Ngôn ngữ: {}", s.to_ascii_uppercase())).unwrap_or_else(|| "Ngôn ngữ".into());
+            button(text(lang_lbl).size(12.5).font(MEDIUM).color(if a.i18n.active_lang.is_some() { p.acc } else { p.ink }))
+                .padding([4, 10])
+                .style(if a.i18n.active_lang.is_some() { rail_on } else { outline })
+                .on_press(Msg::I18n(crate::i18nctl::I18nMsg::Open))
+        },
+        Space::new().width(4),
         button(text(if a.collab.connected { "Cộng tác ●" } else { "Cộng tác" }).size(12.5).font(MEDIUM).color(if a.collab.connected { p.ok } else { p.ink }))
             .padding([4, 10])
             .style(if a.collab.open { rail_on } else { outline })
@@ -83,10 +91,15 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
         button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center)).padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)),
     ].spacing(4).align_y(Alignment::Center);
     column![
-        drag_bar(container(stack![
-            container(text(title).size(14).color(p.muted)).center_x(Length::Fill).center_y(HEADER - 1.0),
-            row![left, Space::new().width(Length::Fill), right, Space::new().width(8), win_controls(p.dark)].align_y(Alignment::Center).height(HEADER - 1.0),
-        ]).padding(Padding { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 }).height(HEADER - 1.0).width(Length::Fill).style(fill(p.bg))),
+        drag_bar(container(
+            row![
+                left,
+                container(text(title).size(13.5).color(p.muted).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true).center_x(Length::Fill).padding([0, 10]),
+                right,
+                Space::new().width(8),
+                win_controls(p.dark),
+            ].align_y(Alignment::Center).height(HEADER - 1.0)
+        ).padding(Padding { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 }).height(HEADER - 1.0).width(Length::Fill).style(fill(p.bg))),
         container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
     ].into()
 }
@@ -111,6 +124,13 @@ pub fn header(a: &App) -> Element<'_, Msg> {
     }
     let mut right = row![].spacing(8).align_y(Alignment::Center);
     if in_deck {
+        let lang_lbl = a.i18n.active_lang.as_deref().map(|s| format!("Ngôn ngữ: {}", s.to_ascii_uppercase())).unwrap_or_else(|| "Ngôn ngữ".into());
+        right = right.push(
+            button(text(lang_lbl).size(12.5).font(MEDIUM).color(if a.i18n.active_lang.is_some() { p.acc } else { p.ink }))
+                .padding([4, 10])
+                .style(if a.i18n.active_lang.is_some() { rail_on } else { outline })
+                .on_press(Msg::I18n(crate::i18nctl::I18nMsg::Open)),
+        );
         right = right.push(button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center))
             .padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)));
     }
@@ -252,6 +272,7 @@ pub fn settings_layer(a: &App) -> Option<Element<'_, Msg>> {
                 text("Mẹo: bạn cũng có thể kéo trực tiếp cạnh thanh rail để co dãn tự do.").size(11.5).color(p.muted2),
             ].spacing(6),
             row![
+                button(text("Mở log").size(12.5)).padding([7, 12]).style(outline).on_press(Msg::OpenLog),
                 Space::new().width(Length::Fill),
                 button(text("Tài khoản AI…").size(13)).padding([7, 14]).style(outline).on_press(Msg::Ac(crate::app::Ac::Open)),
                 button(text("Đóng").size(13).font(SEMI)).padding([7, 16]).style(ink_pill).on_press(Msg::SettingsOpen(false)),
@@ -297,6 +318,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             item(Some(ic::BZIP), "Mở gói .zip / .hpdeck / .pptx…", None, Msg::PickFile),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
             item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
+            item(Some(ic::BTEXT), "Đa ngôn ngữ slide (i18n)…", Some("i18n/<lang>.json · không sửa file gốc"), Msg::I18n(crate::i18nctl::I18nMsg::Open)),
             sep(),
             item(None, "Mở thư mục gói", None, Msg::RevealDeck),
             item(None, "Tải lại gói", Some("Ctrl R"), Msg::ReloadDeck),
@@ -322,6 +344,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             item(Some(ic::BZIP), "Lưu gói .zip", Some("Mở lại để sửa tiếp"), Msg::SaveZip),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
             item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
+            item(Some(ic::BTEXT), "Đa ngôn ngữ slide (i18n)…", Some("i18n/<lang>.json · không sửa file gốc"), Msg::I18n(crate::i18nctl::I18nMsg::Open)),
             item(Some(ic::BADDUP), "Cộng tác phòng…", Some("Khoá slide, góp ý ghim, <ghi-nho>"), Msg::Collab(crate::collabctl::CollabMsg::Open)),
             sep(),
             item(Some(ic::MHOME), "Về màn chính", None, Msg::Page(Page::Deck)),
