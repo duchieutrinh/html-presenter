@@ -53,6 +53,7 @@ fn bar(a: &App) -> Element<'_, Msg> {
         text(now_hm()).size(15).color(P_MUT),
         Space::new().width(6),
         tb(ic::BENGAGE, "Tương tác", a.ppop == Some(PPop::Engage), Msg::PPop(Some(PPop::Engage))),
+        tb(ic::BTEXT, "Ngôn ngữ", a.ppop == Some(PPop::I18n), Msg::PPop(Some(PPop::I18n))),
         tb(ic::BREMOTE, "Điện thoại / QR", a.ppop == Some(PPop::Remote), Msg::PPop(Some(PPop::Remote))),
         button(row![icon(ic::BDISPLAY, 16.0, P_TXT), text("Màn hình").size(14), text("⌄").size(13).color(P_MUT)].spacing(8).align_y(Alignment::Center)).padding([7, 12])
             .style(p_tb).on_press(Msg::PPop(Some(PPop::Display))),
@@ -253,6 +254,35 @@ fn popup(a: &App) -> Option<Element<'_, Msg>> {
             pop_box(186.0, c, 280.0)
         }
         PPop::Engage => pop_scroll(a, 420.0, super::engage::engage_pop(a), 386.0),
+        PPop::I18n => {
+            let mut c = column![pop_head("NGÔN NGỮ MÀN CHIẾU CHÍNH")];
+            c = c.push(item("Gốc (mặc định)".into(), a.i18n.active_lang.is_none(), Msg::I18n(crate::i18nctl::I18nMsg::SelectLang(None))));
+            for l in &a.i18n.langs {
+                let code = l.lang.clone();
+                c = c.push(item(format!("{} ({})", l.label, l.lang.to_ascii_uppercase()), a.i18n.active_lang.as_deref() == Some(l.lang.as_str()), Msg::I18n(crate::i18nctl::I18nMsg::SelectLang(Some(code)))));
+            }
+            c = c.push(container(Space::new()).height(1).width(Length::Fill).style(fill(P_LINE2)));
+            c = c.push(pop_head("ĐA NGÔN NGỮ KHÁN GIẢ (QR)"));
+            c = c.push(item(
+                if a.i18n.audience_open { "Đang cho khán giả tự chọn ngôn ngữ" } else { "Đang tắt chọn ngôn ngữ cho khán giả" }.into(),
+                a.i18n.audience_open,
+                Msg::I18n(crate::i18nctl::I18nMsg::ToggleAudienceOpen),
+            ));
+            if a.i18n.langs.is_empty() {
+                c = c.push(container(text("Chưa có gói dịch i18n/. Thoát trình chiếu → bấm «Ngôn ngữ» để tạo hoặc dịch bằng AI.").size(12).color(P_MUT)).padding([6, 10]));
+            } else {
+                for l in &a.i18n.langs {
+                    let on = a.i18n.audience_allowed.contains(&l.lang);
+                    let code = l.lang.clone();
+                    c = c.push(item(
+                        format!("Mở cho khán giả: {} ({})", l.label, l.lang.to_ascii_uppercase()),
+                        on,
+                        Msg::I18n(crate::i18nctl::I18nMsg::ToggleAudienceLang(code)),
+                    ));
+                }
+            }
+            pop_scroll(a, 330.0, c, 320.0)
+        }
         PPop::Remote => pop_scroll(a, 290.0, super::engage::remote_pop(a), 346.0),
     })
 }

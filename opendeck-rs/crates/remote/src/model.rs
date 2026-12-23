@@ -63,6 +63,13 @@ pub struct Poll {
     pub show_on_audience: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LangOption {
+    pub code: String,
+    pub label: String,
+}
+
 /// Giống `snapshot()` của main.js (JSON camelCase).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -87,6 +94,15 @@ pub struct Snapshot {
     pub total: usize,
     pub digits: String,
     pub lang: String,
+    /// Bật/tắt chế độ cho phép khán giả tự chọn ngôn ngữ xem slide trên điện thoại.
+    #[serde(default)]
+    pub i18n_open: bool,
+    /// Danh sách ngôn ngữ được diễn giả MỞ cho khán giả (hiển thị trong `watch.html`).
+    #[serde(default)]
+    pub i18n_langs: Vec<LangOption>,
+    /// Toàn bộ gói ngôn ngữ có sẵn trong bộ slide (CHỈ gửi trong `presenter_payload`, không lộ ra màn khán giả).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub i18n_all_langs: Vec<LangOption>,
     /// Trạng thái AI Co-pilot (CHỈ gửi trong `presenter_payload`, tuyệt đối không gửi trong `audience_payload`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copilot: Option<Value>,
@@ -113,6 +129,9 @@ impl Default for Snapshot {
             total: 0,
             digits: String::new(),
             lang: "vi".into(),
+            i18n_open: false,
+            i18n_langs: Vec::new(),
+            i18n_all_langs: Vec::new(),
             copilot: None,
         }
     }

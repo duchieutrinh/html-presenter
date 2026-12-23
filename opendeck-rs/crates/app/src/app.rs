@@ -34,7 +34,7 @@ pub enum Menu { File, Export, Add, Ai, EFile, EEdit, EView }
 
 /// Popup trên thanh của màn người trình bày.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PPop { Timer, Engage, Remote, Display }
+pub enum PPop { Timer, Engage, I18n, Remote, Display }
 
 /// Bảng nhỏ góc phải khi xuất file (export.js).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -574,6 +574,7 @@ impl App {
                 self.start_thumbs(&d);
                 self.engage = remotectl::read_engage(&d.root);
                 self.i18n.reset_for_deck();
+                self.i18n.refresh(&d.root, &d.slides);
                 if let Ok(mut g) = web::EDITOR.lock() { *g = None }
                 if let Err(e) = self.ai.deck.inner.open_dir(&d.root) { eprintln!("AI: {e}") }
                 self.ai.refresh();
@@ -935,7 +936,9 @@ impl App {
     /// Trạng thái gửi cho điện thoại (snapshot() của main.js).
     pub fn snapshot(&self) -> remote::Snapshot {
         let mut s = remote::Snapshot { total: self.deck.as_ref().map(|d| d.slides.len()).unwrap_or(0), audience_qr: self.remote.qr_mode.clone(),
-            qa_open: self.remote.qa_open, reactions_on: self.remote.reactions_on, index: self.idx, copilot: self.copilot_snapshot(), ..Default::default() };
+            qa_open: self.remote.qa_open, reactions_on: self.remote.reactions_on, index: self.idx,
+            i18n_open: self.i18n.audience_open, i18n_langs: self.i18n.allowed_lang_options(), i18n_all_langs: self.i18n.all_lang_options(),
+            copilot: self.copilot_snapshot(), ..Default::default() };
         if let Some(sh) = &self.showing {
             let v = &sh.show;
             s.index = v.index;
@@ -976,6 +979,8 @@ impl App {
             "audienceQrCycle" => self.remote.cycle_qr(),
             "qaToggle" => self.remote.qa_open = !self.remote.qa_open,
             "reactionsToggle" => self.remote.reactions_on = !self.remote.reactions_on,
+            "i18nToggle" => self.i18n.audience_open = !self.i18n.audience_open,
+            "i18nAllow" => { if let Some(code) = arg.as_str() { self.i18n.toggle_audience_lang(code); } }
             "copilotRun" => return self.update(Msg::CopilotRun),
             "copilotCancel" => return self.update(Msg::CopilotCancel),
             "copilotClear" => return self.update(Msg::CopilotClear),
@@ -1755,6 +1760,7 @@ impl App {
             }
             Msg::RemoteStarted(Ok(Srv(srv))) => {
                 self.remote.starting = false;
+                srv.set_translator(Some(crate::i18nctl::make_translator()));
                 if let Some(d) = &self.deck { srv.set_deck(Some(remotectl::remote_deck(d))) }
                 self.remote.info = srv.info();
                 self.remote.server = Some(srv);

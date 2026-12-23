@@ -303,6 +303,84 @@ async fn one_vote_per_voter() {
 }
 
 #[tokio::test]
+async fn per_viewer_i18n_gating_and_note_stripping() {
+    let t = setup().await;
+    let k = t.code();
+    let tok = t.tok();
+    std::fs::create_dir_all(t._dir.path().join("slides")).unwrap();
+    std::fs::write(
+        t._dir.path().join("slides/01.html"),
+        "<!doctype html><html><head></head><body><h1>Xin chào</h1><aside class=\"notes\">Bí mật</aside></body></html>",
+    )
+    .unwrap();
+    t.srv.set_deck(Some(RemoteDeck {
+        id: "d-i18n".into(),
+        title: "Test i18n".into(),
+        root: t._dir.path().to_path_buf(),
+        size: (1920, 1080),
+        slides: vec![RemoteSlide { file: "slides/01.html".into(), title: "Trang 1".into(), notes: "Bí mật".into() }],
+    }));
+    t.srv.set_translator(Some(std::sync::Arc::new(|_root, _rel, lang, html| {
+        if lang == "en" {
+            html.replace("Xin chào", "Hello World").replace("Bí mật", "Secret Note")
+        } else if lang == "fr" {
+            html.replace("Xin chào", "Bonjour")
+        } else {
+            html.to_string()
+        }
+    })));
+    t.srv.broadcast(&Snapshot {
+        index: 0,
+        max_reached: 0,
+        showing: true,
+        i18n_open: true,
+        i18n_langs: vec![LangOption { code: "en".into(), label: "English".into() }],
+        i18n_all_langs: vec![
+            LangOption { code: "en".into(), label: "English".into() },
+            LangOption { code: "fr".into(), label: "Français".into() },
+        ],
+        ..Default::default()
+    });
+
+    // Khán giả CHỈ thấy `en` (không rò rỉ `i18nAllLangs` hay `fr`)
+    let (_, raw_aud) = t.get(&format!("/watch/state?k={k}")).await;
+    let aud: Value = serde_json::from_str(&raw_aud).unwrap();
+    assert_eq!(aud["state"]["i18nOpen"], true);
+    assert_eq!(aud["state"]["i18nLangs"].as_array().unwrap().len(), 1);
+    assert_eq!(aud["state"]["i18nLangs"][0]["code"], "en");
+    assert!(aud["state"].get("i18nAllLangs").is_none());
+
+    // Diễn giả thấy đầy đủ `en` & `fr`
+    let (_, raw_pres) = t.get(&format!("/state?t={tok}")).await;
+    let pres: Value = serde_json::from_str(&raw_pres).unwrap();
+    assert_eq!(pres["state"]["i18nAllLangs"].as_array().unwrap().len(), 2);
+
+    // Khán giả tải ?lang=en → nhận bản tiếng Anh, KHÔNG lộ ghi chú đã dịch
+    let (s_en, body_en) = t.get(&format!("/watch/{k}/deck/d-i18n/slides/01.html?lang=en")).await;
+    assert_eq!(s_en, 200);
+    assert!(body_en.contains("Hello World"));
+    assert!(!body_en.contains("Secret Note") && !body_en.contains("Bí mật"));
+
+    // Khán giả cố tải ?lang=fr (chưa mở) → trả về bản gốc
+    let (s_fr, body_fr) = t.get(&format!("/watch/{k}/deck/d-i18n/slides/01.html?lang=fr")).await;
+    assert_eq!(s_fr, 200);
+    assert!(body_fr.contains("Xin chào") && !body_fr.contains("Bonjour"));
+
+    // Diễn giả tắt i18nOpen → khán giả không còn chọn được ?lang=en
+    t.srv.broadcast(&Snapshot {
+        index: 0,
+        max_reached: 0,
+        showing: true,
+        i18n_open: false,
+        i18n_langs: vec![LangOption { code: "en".into(), label: "English".into() }],
+        ..Default::default()
+    });
+    let (_, body_off) = t.get(&format!("/watch/{k}/deck/d-i18n/slides/01.html?lang=en")).await;
+    assert!(body_off.contains("Xin chào") && !body_off.contains("Hello World"));
+    t.srv.stop().await;
+}
+
+#[tokio::test]
 async fn long_poll_and_sse() {
     let t = setup().await;
     let (_, st) = t.get(&format!("/state?t={}", t.tok())).await;

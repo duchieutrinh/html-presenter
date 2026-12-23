@@ -6,7 +6,7 @@ use crate::app::{App, Msg};
 use edit::i18n::{build_template, delete_lang, label_for_lang, list_langs, load_lang, sanitize_lang_code, save_lang, LangSummary};
 use edit::spell::extract_slide_text;
 use iced::Task;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,8 @@ pub enum I18nMsg {
     Open,
     Close,
     SelectLang(Option<String>),
+    ToggleAudienceOpen,
+    ToggleAudienceLang(String),
     TargetCode(String),
     TargetLabel(String),
     CreateTemplate,
@@ -31,10 +33,14 @@ pub enum I18nMsg {
     OpenFolder,
 }
 
-#[derive(Default)]
 pub struct I18nState {
     pub open: bool,
     pub active_lang: Option<String>,
+    /// Bật/tắt chế độ cho khán giả tự chọn ngôn ngữ trên điện thoại (QR).
+    pub audience_open: bool,
+    /// Danh sách mã ngôn ngữ được diễn giả MỞ cho khán giả.
+    pub audience_allowed: BTreeSet<String>,
+    pub audience_configured: bool,
     pub langs: Vec<LangSummary>,
     pub stale_counts: HashMap<String, usize>,
     pub target_code: String,
@@ -44,7 +50,50 @@ pub struct I18nState {
     pub error: String,
 }
 
+impl Default for I18nState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            active_lang: None,
+            audience_open: true,
+            audience_allowed: BTreeSet::new(),
+            audience_configured: false,
+            langs: Vec::new(),
+            stale_counts: HashMap::new(),
+            target_code: String::new(),
+            target_label: String::new(),
+            busy: false,
+            status: String::new(),
+            error: String::new(),
+        }
+    }
+}
+
 impl I18nState {
+    pub fn all_lang_options(&self) -> Vec<remote::LangOption> {
+        self.langs
+            .iter()
+            .map(|l| remote::LangOption { code: l.lang.clone(), label: l.label.clone() })
+            .collect()
+    }
+
+    pub fn allowed_lang_options(&self) -> Vec<remote::LangOption> {
+        self.langs
+            .iter()
+            .filter(|l| self.audience_allowed.contains(&l.lang))
+            .map(|l| remote::LangOption { code: l.lang.clone(), label: l.label.clone() })
+            .collect()
+    }
+
+    pub fn toggle_audience_lang(&mut self, code: &str) {
+        if let Some(norm) = sanitize_lang_code(code) {
+            self.audience_configured = true;
+            if !self.audience_allowed.remove(&norm) && self.langs.iter().any(|l| l.lang == norm) {
+                self.audience_allowed.insert(norm);
+            }
+        }
+    }
+
     pub fn refresh(&mut self, root: &std::path::Path, slides: &[deck::Slide]) {
         self.langs = list_langs(root);
         self.stale_counts.clear();
@@ -64,6 +113,11 @@ impl I18nState {
                 self.stale_counts.insert(ls.lang.clone(), stale);
             }
         }
+        if !self.audience_configured {
+            self.audience_allowed = self.langs.iter().map(|l| l.lang.clone()).collect();
+        } else {
+            self.audience_allowed.retain(|c| self.langs.iter().any(|l| &l.lang == c));
+        }
         if let Some(cur) = &self.active_lang {
             if !self.langs.iter().any(|l| &l.lang == cur) {
                 self.active_lang = None;
@@ -74,6 +128,9 @@ impl I18nState {
 
     pub fn reset_for_deck(&mut self) {
         self.active_lang = None;
+        self.audience_open = true;
+        self.audience_allowed.clear();
+        self.audience_configured = false;
         self.langs.clear();
         self.stale_counts.clear();
         self.error.clear();
@@ -125,6 +182,19 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
             // Buộc nạp lại slide trên webview xem trước / trình chiếu.
             a.ed.loaded = None;
             reload_stages(a)
+        }
+        I18nMsg::ToggleAudienceOpen => {
+            a.i18n.audience_open = !a.i18n.audience_open;
+            a.i18n.status = if a.i18n.audience_open {
+                "Đã bật chọn ngôn ngữ cho khán giả.".into()
+            } else {
+                "Đã tạm tắt chọn ngôn ngữ cho khán giả.".into()
+            };
+            a.sync()
+        }
+        I18nMsg::ToggleAudienceLang(code) => {
+            a.i18n.toggle_audience_lang(&code);
+            a.sync()
         }
         I18nMsg::TargetCode(s) => {
             let auto_lbl = sanitize_lang_code(&s).map(|c| label_for_lang(&c)).unwrap_or_default();
@@ -258,4 +328,19 @@ fn reload_stages(a: &mut App) -> Task<Msg> {
         }));
     }
     Task::batch(ts)
+}
+
+/// Callback dịch HTML slide gắn vào `RemoteServer` (giữ crate `remote` 0 dep nội bộ).
+pub fn make_translator() -> remote::SlideTranslator {
+    std::sync::Arc::new(|root: &std::path::Path, rel: &str, lang: &str, html: &str| {
+        if let Some(tr) = load_lang(root, lang) {
+            if let Some(slide_tr) = tr.slides.get(rel) {
+                let (out, applied, _) = edit::i18n::apply_translation_to_html(html, rel, None, slide_tr);
+                if applied > 0 {
+                    return out;
+                }
+            }
+        }
+        html.to_string()
+    })
 }

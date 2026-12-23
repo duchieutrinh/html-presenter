@@ -43,7 +43,7 @@ pub mod relay;
 mod server;
 mod tunnel;
 
-pub use model::{AudienceState, Draw, Poll, PollOption, Question, RemoteDeck, RemoteSlide, SharedAudience, Snapshot, Timer, QA_MAX};
+pub use model::{AudienceState, Draw, LangOption, Poll, PollOption, Question, RemoteDeck, RemoteSlide, SharedAudience, Snapshot, Timer, QA_MAX};
 pub use payload::{export_qa_markdown, export_qa_markdown_at, qr_svg, strip_notes};
-pub use server::{pick_lan_ip, RoomLink, RemoteConfig, RemoteEvent, RemoteInfo, RemoteServer, ALLOWED_CMDS, REACTIONS};
+pub use server::{pick_lan_ip, RoomLink, RemoteConfig, RemoteEvent, RemoteInfo, RemoteServer, SlideTranslator, ALLOWED_CMDS, REACTIONS};
 pub use tunnel::{asset_name, clean_custom_url, download_url, is_registered, parse_tunnel_url, TunnelManager, TunnelStatus};

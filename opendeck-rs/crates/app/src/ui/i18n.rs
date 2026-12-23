@@ -71,6 +71,55 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
         .spacing(6),
     );
 
+    // 1b. Tuỳ chọn cho phép khán giả tự chọn ngôn ngữ khi trình chiếu (QR / Relay)
+    let mut aud_langs_row = Row::new().spacing(6);
+    for l in &st.langs {
+        let on = st.audience_allowed.contains(&l.lang);
+        let code = l.lang.clone();
+        aud_langs_row = aud_langs_row.push(
+            button(text(format!("{}{}", if on { "✓ " } else { "" }, l.label)).size(12).color(if on { p.ok } else { p.muted }))
+                .padding([5, 10])
+                .style(move |_, s| {
+                    let pp = pal();
+                    button::Style {
+                        background: Some(if on { pp.acc_soft } else if matches!(s, button::Status::Hovered) { pp.hov } else { pp.surface }.into()),
+                        border: Border { color: if on { pp.ok } else { pp.line2 }, width: 1.0, radius: 999.0.into() },
+                        text_color: if on { pp.ok } else { pp.muted },
+                        ..Default::default()
+                    }
+                })
+                .on_press(Msg::I18n(I18nMsg::ToggleAudienceLang(code))),
+        );
+    }
+    body = body.push(
+        container(
+            column![
+                row![
+                    column![
+                        text("ĐA NGÔN NGỮ KHÁN GIẢ (MÀN HÌNH QR)").size(11).font(BOLD).color(p.muted),
+                        text(if st.audience_open {
+                            "Mỗi khán giả tự chọn ngôn ngữ riêng trên điện thoại, không ảnh hưởng màn chiếu chính."
+                        } else {
+                            "Đang tạm tắt — khán giả chỉ xem ngôn ngữ gốc của bộ slide."
+                        }).size(11.5).color(p.muted2),
+                    ].spacing(2).width(Length::Fill),
+                    button(text(if st.audience_open { "Đang BẬT" } else { "Đang TẮT" }).size(12).font(SEMI))
+                        .padding([5, 12])
+                        .style(if st.audience_open { ink_pill } else { outline })
+                        .on_press(Msg::I18n(I18nMsg::ToggleAudienceOpen)),
+                ].spacing(8).align_y(Alignment::Center),
+                if st.langs.is_empty() {
+                    Element::from(text("Tạo ít nhất 1 gói dịch để mở cho khán giả chọn.").size(11.5).color(p.muted2))
+                } else {
+                    aud_langs_row.wrap().into()
+                },
+            ].spacing(7),
+        )
+        .width(Length::Fill)
+        .padding(10)
+        .style(panel(p.surface2, 10.0, Some(p.line))),
+    );
+
     if !st.error.is_empty() {
         body = body.push(container(text(st.error.clone()).size(12).color(p.danger)).width(Length::Fill).padding([7, 10]).style(panel(p.surface2, 8.0, Some(p.danger))));
     } else if !st.status.is_empty() {

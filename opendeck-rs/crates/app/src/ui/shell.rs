@@ -75,6 +75,14 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
     let redo = icon_btn_pos(ic::BREDO, "Làm lại (Ctrl/⌘⇧Z)", a.ed.redo.then(|| Msg::EditCmd("redo", serde_json::Value::Null)), tooltip::Position::Left);
     let right = row![
         undo, redo, Space::new().width(6),
+        {
+            let lang_lbl = a.i18n.active_lang.as_deref().map(|s| format!("Ngôn ngữ: {}", s.to_ascii_uppercase())).unwrap_or_else(|| "Ngôn ngữ".into());
+            button(text(lang_lbl).size(12.5).font(MEDIUM).color(if a.i18n.active_lang.is_some() { p.acc } else { p.ink }))
+                .padding([4, 10])
+                .style(if a.i18n.active_lang.is_some() { rail_on } else { outline })
+                .on_press(Msg::I18n(crate::i18nctl::I18nMsg::Open))
+        },
+        Space::new().width(4),
         button(text(if a.collab.connected { "Cộng tác ●" } else { "Cộng tác" }).size(12.5).font(MEDIUM).color(if a.collab.connected { p.ok } else { p.ink }))
             .padding([4, 10])
             .style(if a.collab.open { rail_on } else { outline })
@@ -330,6 +338,7 @@ pub fn menu_layer(a: &App) -> Option<Element<'_, Msg>> {
             item(Some(ic::BZIP), "Lưu gói .zip", Some("Mở lại để sửa tiếp"), Msg::SaveZip),
             item(Some(ic::BADDUP), "Nhập PowerPoint / Google Slides…", Some(".pptx, .ppt, .odp"), Msg::PickPowerPoint),
             item(Some(ic::BIMAGE), "Kho tài sản offline…", Some("SVG, HTML, ảnh · 0 token"), Msg::Vault(super::vault::VaultMsg::Open)),
+            item(Some(ic::BTEXT), "Đa ngôn ngữ slide (i18n)…", Some("i18n/<lang>.json · không sửa file gốc"), Msg::I18n(crate::i18nctl::I18nMsg::Open)),
             item(Some(ic::BADDUP), "Cộng tác phòng…", Some("Khoá slide, góp ý ghim, <ghi-nho>"), Msg::Collab(crate::collabctl::CollabMsg::Open)),
             sep(),
             item(Some(ic::MHOME), "Về màn chính", None, Msg::Page(Page::Deck)),
