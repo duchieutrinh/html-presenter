@@ -91,10 +91,15 @@ fn edit_header(a: &App) -> Element<'_, Msg> {
         button(row![icon(ic::BPLAY, 15.0, p.ink), text("Trình chiếu").size(14)].spacing(6).align_y(Alignment::Center)).padding([4, 12]).style(outline).on_press(Msg::Start(a.idx)),
     ].spacing(4).align_y(Alignment::Center);
     column![
-        drag_bar(container(stack![
-            container(text(title).size(14).color(p.muted)).center_x(Length::Fill).center_y(HEADER - 1.0),
-            row![left, Space::new().width(Length::Fill), right, Space::new().width(8), win_controls(p.dark)].align_y(Alignment::Center).height(HEADER - 1.0),
-        ]).padding(Padding { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 }).height(HEADER - 1.0).width(Length::Fill).style(fill(p.bg))),
+        drag_bar(container(
+            row![
+                left,
+                container(text(title).size(13.5).color(p.muted).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true).center_x(Length::Fill).padding([0, 10]),
+                right,
+                Space::new().width(8),
+                win_controls(p.dark),
+            ].align_y(Alignment::Center).height(HEADER - 1.0)
+        ).padding(Padding { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 }).height(HEADER - 1.0).width(Length::Fill).style(fill(p.bg))),
         container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
     ].into()
 }

@@ -71,16 +71,24 @@ pub fn deck_origin() -> &'static str {
 
 /// Trình sửa của bộ slide đang mở (crate `edit`); `?hpedit` phục vụ trang có đánh số phần tử.
 pub static EDITOR: std::sync::Mutex<Option<edit::Editor>> = std::sync::Mutex::new(None);
-static ACTIVE_LANG: RwLock<Option<String>> = RwLock::new(None);
+/// Bộ nhớ đệm bản dịch đang kích hoạt trong RAM để không đọc đĩa/parse JSON mỗi khung hình.
+static ACTIVE_TRANS: RwLock<Option<(String, Arc<edit::i18n::DeckTranslation>)>> = RwLock::new(None);
 
-pub fn set_active_lang(lang: Option<String>) {
-    if let Ok(mut g) = ACTIVE_LANG.write() {
-        *g = lang.and_then(|s| edit::i18n::sanitize_lang_code(&s));
+pub fn set_active_translation(tr: Option<edit::i18n::DeckTranslation>) {
+    if let Ok(mut g) = ACTIVE_TRANS.write() {
+        *g = tr.map(|t| (t.lang.clone(), Arc::new(t)));
     }
 }
 
+pub fn set_active_lang(lang: Option<String>) {
+    if lang.is_none() {
+        set_active_translation(None);
+    }
+}
+
+#[allow(dead_code)]
 pub fn active_lang() -> Option<String> {
-    ACTIVE_LANG.read().ok().and_then(|g| g.clone())
+    ACTIVE_TRANS.read().ok().and_then(|g| g.as_ref().map(|(l, _)| l.clone()))
 }
 
 /// Bộ slide đang mở: giao thức deck:// đọc từ đây (đổi bộ slide không cần tạo lại webview).
@@ -161,17 +169,15 @@ fn serve(current: &Current, path: &str, query: Option<&str>, range: Option<&str>
     match resolve(&deck.root, path).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b))) {
         Some((f, mut body)) => {
             let ctype = mime(&f);
-            // Vá tạm bản dịch i18n/<lang>.json trong RAM khi xem/trình chiếu (không chạm file gốc).
+            // Vá tạm bản dịch i18n từ cache RAM khi xem/trình chiếu (0 I/O đĩa, không chạm file gốc).
             if ctype.starts_with("text/html") {
-                if let Some(lang) = active_lang() {
+                if let Some(tr) = ACTIVE_TRANS.read().ok().and_then(|g| g.as_ref().map(|(_, t)| t.clone())) {
                     let rel = percent_decode(path.trim_start_matches('/'));
-                    if let Some(tr) = edit::i18n::load_lang(&deck.root, &lang) {
-                        if let Some(slide_tr) = tr.slides.get(&rel) {
-                            if let Ok(html_src) = String::from_utf8(body.clone()) {
-                                let (patched, applied, _) = edit::i18n::apply_translation_to_html(&html_src, &rel, None, slide_tr);
-                                if applied > 0 {
-                                    body = patched.into_bytes();
-                                }
+                    if let Some(slide_tr) = tr.slides.get(&rel) {
+                        if let Ok(html_src) = String::from_utf8(body.clone()) {
+                            let (patched, applied, _) = edit::i18n::apply_translation_to_html(&html_src, &rel, None, slide_tr);
+                            if applied > 0 {
+                                body = patched.into_bytes();
                             }
                         }
                     }

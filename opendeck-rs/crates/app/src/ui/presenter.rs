@@ -29,7 +29,7 @@ fn tool<'a>(src: &'static str, t: &'a str, on: bool, m: Msg) -> Element<'a, Msg>
 }
 
 fn tb<'a>(src: &'static str, label: &'a str, on: bool, m: Msg) -> Element<'a, Msg> {
-    button(row![icon(src, 16.0, P_TXT), text(label).size(14)].spacing(8).align_y(Alignment::Center)).padding([7, 12])
+    button(row![icon(src, 15.0, P_TXT), text(label).size(13).wrapping(iced::widget::text::Wrapping::None)].spacing(6).align_y(Alignment::Center)).padding([6, 9])
         .style(move |t, s| { let mut st = p_tb(t, s); if on { st.border.color = BLUE } st }).on_press(m).into()
 }
 
@@ -50,23 +50,23 @@ fn bar(a: &App) -> Element<'_, Msg> {
         ib(ic::BTIMERCFG, "Đếm ngược", Msg::PPop(Some(PPop::Timer))),
     ].spacing(4).align_y(Alignment::Center);
     let right = row![
-        text(now_hm()).size(15).color(P_MUT),
-        Space::new().width(6),
+        text(now_hm()).size(14).color(P_MUT),
+        Space::new().width(2),
         tb(ic::BENGAGE, "Tương tác", a.ppop == Some(PPop::Engage), Msg::PPop(Some(PPop::Engage))),
         tb(ic::BTEXT, "Ngôn ngữ", a.ppop == Some(PPop::I18n), Msg::PPop(Some(PPop::I18n))),
-        tb(ic::BREMOTE, "Điện thoại / QR", a.ppop == Some(PPop::Remote), Msg::PPop(Some(PPop::Remote))),
-        button(row![icon(ic::BDISPLAY, 16.0, P_TXT), text("Màn hình").size(14), text("⌄").size(13).color(P_MUT)].spacing(8).align_y(Alignment::Center)).padding([7, 12])
+        tb(ic::BREMOTE, "QR", a.ppop == Some(PPop::Remote), Msg::PPop(Some(PPop::Remote))),
+        button(row![icon(ic::BDISPLAY, 15.0, P_TXT), text("Màn hình").size(13).wrapping(iced::widget::text::Wrapping::None), text("⌄").size(12).color(P_MUT)].spacing(5).align_y(Alignment::Center)).padding([6, 9])
             .style(p_tb).on_press(Msg::PPop(Some(PPop::Display))),
-        button(text("Kết thúc trình chiếu").size(14).font(SEMI)).padding([8, 14]).style(p_end).on_press(Msg::Show(Cmd::End)),
-    ].spacing(8).align_y(Alignment::Center);
+        button(text("Kết thúc").size(13).font(SEMI).wrapping(iced::widget::text::Wrapping::None)).padding([7, 12]).style(p_end).on_press(Msg::Show(Cmd::End)),
+    ].spacing(6).align_y(Alignment::Center);
     column![
         super::shell::drag_bar(container(row![
             left,
-            container(text(title).size(14).color(P_MUT)).width(Length::Fill).center_x(Length::Fill),
+            container(text(title).size(13.5).color(P_MUT).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true).center_x(Length::Fill).padding([0, 8]),
             right,
-            Space::new().width(10),
+            Space::new().width(6),
             super::shell::win_controls(true),
-        ].align_y(Alignment::Center)).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 16.0 }).height(P_TOP - 1.0).width(Length::Fill).align_y(Alignment::Center).style(fill(P_BAR))),
+        ].align_y(Alignment::Center)).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 14.0 }).height(P_TOP - 1.0).width(Length::Fill).align_y(Alignment::Center).style(fill(P_BAR))),
         container(Space::new()).height(1).width(Length::Fill).style(fill(P_LINE)),
     ].into()
 }
@@ -281,7 +281,9 @@ fn popup(a: &App) -> Option<Element<'_, Msg>> {
                     ));
                 }
             }
-            pop_scroll(a, 330.0, c, 320.0)
+            c = c.push(container(Space::new()).height(1).width(Length::Fill).style(fill(P_LINE2)));
+            c = c.push(row![Space::new().width(Length::Fill), button(text("Xong").size(13).font(SEMI)).padding([6, 14]).style(p_tb).on_press(Msg::PPop(None))].padding([6, 4]));
+            pop_scroll(a, 240.0, c, 320.0)
         }
         PPop::Remote => pop_scroll(a, 290.0, super::engage::remote_pop(a), 346.0),
     })

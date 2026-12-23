@@ -26,6 +26,14 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
     ]
     .align_y(Alignment::Center);
 
+    let banner: Option<Element<'_, Msg>> = if !st.error.is_empty() {
+        Some(container(text(st.error.clone()).size(12).color(p.danger)).width(Length::Fill).padding([7, 10]).style(panel(p.surface2, 8.0, Some(p.danger))).into())
+    } else if !st.status.is_empty() {
+        Some(container(text(st.status.clone()).size(12).color(p.ok)).width(Length::Fill).padding([6, 10]).style(panel(p.surface2, 8.0, Some(p.line))).into())
+    } else {
+        None
+    };
+
     let mut body = Column::new().spacing(12);
 
     // 1. Chọn ngôn ngữ đang hiển thị
@@ -120,12 +128,6 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
         .style(panel(p.surface2, 10.0, Some(p.line))),
     );
 
-    if !st.error.is_empty() {
-        body = body.push(container(text(st.error.clone()).size(12).color(p.danger)).width(Length::Fill).padding([7, 10]).style(panel(p.surface2, 8.0, Some(p.danger))));
-    } else if !st.status.is_empty() {
-        body = body.push(container(text(st.status.clone()).size(12).color(p.ok)).width(Length::Fill).padding([6, 10]).style(panel(p.surface2, 8.0, Some(p.line))));
-    }
-
     // 2. Danh sách các bản dịch hiện có
     let mut list_col = Column::new().spacing(6);
     if st.langs.is_empty() {
@@ -139,6 +141,7 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
                 format!("{} slide · {} khối chữ · khớp hash gốc", l.slide_count, l.block_count)
             };
             let code_sel = l.lang.clone();
+            let code_open = l.lang.clone();
             let code_del = l.lang.clone();
             list_col = list_col.push(
                 container(
@@ -149,6 +152,7 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
                         ]
                         .spacing(2)
                         .width(Length::Fill),
+                        button(text("Mở file").size(12)).padding([4, 9]).style(small).on_press(Msg::I18n(I18nMsg::OpenFile(code_open))),
                         button(text("Dùng").size(12)).padding([4, 10]).style(outline).on_press(Msg::I18n(I18nMsg::SelectLang(Some(code_sel)))),
                         button(text("Xoá").size(12).color(p.danger)).padding([4, 10]).style(small).on_press(Msg::I18n(I18nMsg::DeleteLang(code_del))),
                     ]
@@ -206,17 +210,17 @@ pub fn layer(a: &App) -> Option<Element<'_, Msg>> {
         .style(panel(p.surface2, 10.0, Some(p.line))),
     );
 
-    let modal = container(
-        column![
-            head,
-            container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
-            container(scrollable(body)).max_height(480.0),
-        ]
-        .spacing(12)
-        .width(560),
-    )
-    .padding(20)
-    .style(pop(p.surface, p.line));
+    let mut shell_col = column![
+        head,
+        container(Space::new()).width(Length::Fill).height(1).style(fill(p.hair)),
+    ].spacing(10);
+    if let Some(b) = banner {
+        shell_col = shell_col.push(b);
+    }
+    shell_col = shell_col.push(container(scrollable(body)).max_height(460.0));
+    let modal = container(shell_col.width(560))
+        .padding(20)
+        .style(pop(p.surface, p.line));
 
     let bg = mouse_area(
         container(Space::new())

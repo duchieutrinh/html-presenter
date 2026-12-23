@@ -30,6 +30,7 @@ pub enum I18nMsg {
     TranslateAi,
     AiDone(Result<(edit::i18n::DeckTranslation, usize, String), String>),
     DeleteLang(String),
+    OpenFile(String),
     OpenFolder,
 }
 
@@ -172,24 +173,34 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
         }
         I18nMsg::SelectLang(lang) => {
             let norm = lang.and_then(|s| sanitize_lang_code(&s));
-            a.i18n.active_lang = norm.clone();
-            crate::web::set_active_lang(norm.clone());
-            a.i18n.status = match norm {
-                Some(code) => format!("Đang hiển thị bản dịch «{code}» (file gốc giữ nguyên)."),
+            let loaded_tr = match (&norm, &a.deck) {
+                (Some(code), Some(d)) => load_lang(&d.root, code),
+                _ => None,
+            };
+            a.i18n.active_lang = loaded_tr.as_ref().map(|t| t.lang.clone());
+            crate::web::set_active_translation(loaded_tr);
+            let msg = match &a.i18n.active_lang {
+                Some(code) => format!("Đang hiển thị bản dịch «{}» (file gốc giữ nguyên).", code.to_ascii_uppercase()),
                 None => "Đã chuyển về ngôn ngữ gốc của bộ slide.".into(),
             };
+            a.i18n.status = msg.clone();
             a.i18n.error.clear();
-            // Buộc nạp lại slide trên webview xem trước / trình chiếu.
+            a.toast(msg);
+            if matches!(a.ppop, Some(crate::app::PPop::I18n)) {
+                a.ppop = None;
+            }
             a.ed.loaded = None;
-            reload_stages(a)
+            refresh_stage_iframes(a)
         }
         I18nMsg::ToggleAudienceOpen => {
             a.i18n.audience_open = !a.i18n.audience_open;
-            a.i18n.status = if a.i18n.audience_open {
-                "Đã bật chọn ngôn ngữ cho khán giả.".into()
+            let msg = if a.i18n.audience_open {
+                "Đã bật chọn ngôn ngữ cho khán giả."
             } else {
-                "Đã tạm tắt chọn ngôn ngữ cho khán giả.".into()
+                "Đã tạm tắt chọn ngôn ngữ cho khán giả."
             };
+            a.i18n.status = msg.into();
+            a.toast(msg);
             a.sync()
         }
         I18nMsg::ToggleAudienceLang(code) => {
@@ -211,16 +222,36 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
             Task::none()
         }
         I18nMsg::CreateTemplate => {
-            let Some(d) = a.deck.clone() else { return Task::none() };
+            let Some(d) = a.deck.clone() else {
+                a.i18n.error = "Chưa mở bộ slide nào.".into();
+                return Task::none();
+            };
             let slides = extract_deck_slides(&d);
+            let total_blocks: usize = slides.iter().map(|s| s.blocks.len()).sum();
+            if total_blocks == 0 {
+                let err = "Không tìm thấy khối chữ nào trong bộ slide để tạo khung dịch.";
+                a.i18n.error = err.into();
+                a.toast(err);
+                return Task::none();
+            }
             let lbl = (!a.i18n.target_label.trim().is_empty()).then_some(a.i18n.target_label.as_str());
-            match build_template(&slides, &a.i18n.target_code, lbl, now_ms()).and_then(|tr| save_lang(&d.root, &tr).map(|_| tr.lang)) {
-                Ok(code) => {
+            match build_template(&slides, &a.i18n.target_code, lbl, now_ms())
+                .and_then(|tr| save_lang(&d.root, &tr).map(|path| (tr.lang, tr.slides.len(), path)))
+            {
+                Ok((code, slide_n, path)) => {
                     a.i18n.refresh(&d.root, &d.slides);
-                    a.i18n.status = format!("Đã tạo khung i18n/{code}.json (0 token). Bạn có thể tự sửa hoặc bấm Dịch bằng AI.");
+                    a.i18n.audience_allowed.insert(code.clone());
+                    let msg = format!("Đã tạo i18n/{code}.json ({slide_n} slide · {total_blocks} khối · 0 token)");
+                    a.i18n.status = msg.clone();
                     a.i18n.error.clear();
+                    a.toast(msg);
+                    let _ = open::that_detached(&path);
+                    return a.sync();
                 }
-                Err(e) => a.i18n.error = e,
+                Err(e) => {
+                    a.toast(e.clone());
+                    a.i18n.error = e;
+                }
             }
             Task::none()
         }
@@ -272,12 +303,15 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
                             Ok(_) => {
                                 let code = tr.lang.clone();
                                 a.i18n.active_lang = Some(code.clone());
-                                crate::web::set_active_lang(Some(code.clone()));
+                                crate::web::set_active_translation(Some(tr));
                                 a.i18n.refresh(&d.root, &d.slides);
-                                a.i18n.status = format!("Đã dịch {blocks} khối chữ sang «{code}» bằng {model} và bật hiển thị ngay.");
+                                a.i18n.audience_allowed.insert(code.clone());
+                                let msg = format!("Đã dịch {blocks} khối chữ sang «{}» ({model})!", code.to_ascii_uppercase());
+                                a.i18n.status = msg.clone();
                                 a.i18n.error.clear();
+                                a.toast(msg);
                                 a.ed.loaded = None;
-                                return reload_stages(a);
+                                return refresh_stage_iframes(a);
                             }
                             Err(e) => a.i18n.error = e,
                         }
@@ -297,9 +331,21 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
                         crate::web::set_active_lang(None);
                     }
                     a.i18n.refresh(&d.root, &d.slides);
-                    a.i18n.status = format!("Đã xoá bản dịch i18n/{code}.json.");
+                    let msg = format!("Đã xoá bản dịch i18n/{code}.json.");
+                    a.i18n.status = msg.clone();
                     a.i18n.error.clear();
-                    return reload_stages(a);
+                    a.toast(msg);
+                    return refresh_stage_iframes(a);
+                }
+            }
+            Task::none()
+        }
+        I18nMsg::OpenFile(code) => {
+            if let Some(d) = &a.deck {
+                if let Some(p) = edit::i18n::lang_path(&d.root, &code) {
+                    if p.is_file() {
+                        let _ = open::that_detached(&p);
+                    }
                 }
             }
             Task::none()
@@ -315,16 +361,19 @@ pub fn handle(a: &mut App, m: I18nMsg) -> Task<Msg> {
     }
 }
 
-fn reload_stages(a: &mut App) -> Task<Msg> {
+/// Làm mới CHỈ các `iframe` slide bên trong `stage.html` (KHÔNG gọi `location.reload()`),
+/// giữ nguyên cầu nối WASM, trạng thái `ready` và tránh chớp đen/giật trên màn diễn giả & khán giả.
+fn refresh_stage_iframes(a: &mut App) -> Task<Msg> {
+    const JS: &str = "document.querySelectorAll('iframe.sv-frame').forEach(f => { if (f.getAttribute('src')) { f.src = f.src; } })";
     let mut ts = vec![a.sync()];
     for s in [crate::web::Slot::Preview, crate::web::Slot::Cur, crate::web::Slot::Next] {
         ts.push(crate::web::with(a.main, s, Msg::Ignore, |v| {
-            let _ = v.evaluate_script("location.reload()");
+            let _ = v.evaluate_script(JS);
         }));
     }
     if let Some(sh) = &a.showing {
         ts.push(crate::web::with(sh.audience, crate::web::Slot::Audience, Msg::Ignore, |v| {
-            let _ = v.evaluate_script("location.reload()");
+            let _ = v.evaluate_script(JS);
         }));
     }
     Task::batch(ts)
