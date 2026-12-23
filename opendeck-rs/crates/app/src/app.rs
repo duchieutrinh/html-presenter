@@ -1075,13 +1075,13 @@ impl App {
             None => window::Position::Centered,
         };
         let single = target.is_none();
-        let size = if single && self.selftest.is_none() { Size::new(1024.0, 576.0) } else { Size::new(1280.0, 720.0) };
+        let size = Size::new(1280.0, 720.0);
         crate::diag::log("SHOW", &format!("start from={from} total={total} single={single} size=({:.0},{:.0}) monitors={}", size.width, size.height, ms.len()));
         let (id, open) = window::open(window::Settings {
             size,
             position,
-            // 1 màn hình: mở cửa sổ khán giả có khung kéo/thu gọn rõ ràng để không đè kịt & tránh glitch Fullscreen trên Windows
-            decorations: single && self.selftest.is_none(),
+            // Mở không viền & chuyển Fullscreen ngay khi AudienceOpened (1 màn hình: nhấn Tab để ẩn/hiện màn diễn giả)
+            decorations: false,
             exit_on_close_request: false,
             ..Default::default()
         });
@@ -1116,13 +1116,14 @@ impl App {
         if s.show.swapped != was_swapped {
             let id = s.audience;
             if single {
-                // một màn hình: Tab ẩn/hiện cửa sổ khán giả mượt, không ép Fullscreen gây race/đen WebView2
+                // một màn hình: Tab ẩn/hiện cửa sổ khán giả toàn màn hình để xem màn người trình bày
                 s.audience_hidden = !s.audience_hidden;
                 if s.audience_hidden {
                     t.push(window::minimize(id, true));
                     t.push(window::gain_focus(self.main));
                 } else {
                     t.push(window::minimize(id, false));
+                    t.push(window::set_mode(id, window::Mode::Fullscreen));
                     t.push(window::gain_focus(id));
                 }
             } else {
@@ -1293,11 +1294,13 @@ impl App {
             }
             Msg::Resized(id, size) if id == self.main => {
                 crate::diag::log("WIN", &format!("Resized main size=({:.0},{:.0})", size.width, size.height));
+                if size.width < 1.0 || size.height < 1.0 { return Task::none() }
                 self.size = size;
                 self.sync()
             }
             Msg::Resized(id, size) => {
                 crate::diag::log("WIN", &format!("Resized other id={id:?} size=({:.0},{:.0})", size.width, size.height));
+                if size.width < 1.0 || size.height < 1.0 { return Task::none() }
                 if let Some(s) = self.showing.as_mut().filter(|s| s.audience == id) { s.audience_size = size; }
                 self.sync()
             }
@@ -1306,8 +1309,8 @@ impl App {
                 s.audience_ready = true;
                 let single = monitors::list().len() < 2;
                 crate::diag::log("WIN", &format!("AudienceOpened id={id:?} single={single} size=({:.0},{:.0})", s.audience_size.width, s.audience_size.height));
-                // Chỉ ép Fullscreen khi có màn phụ thật (tránh đè đen lên màn diễn giả & race bounds trên Windows 1 màn hình)
-                if self.selftest.is_some() || single {
+                // màn ảo khi tự kiểm tra không có trình quản lý cửa sổ: toàn màn hình sẽ kéo cửa sổ về góc
+                if self.selftest.is_some() {
                     Task::batch([window::gain_focus(id), self.sync()])
                 } else {
                     Task::batch([window::set_mode(id, window::Mode::Fullscreen), window::gain_focus(id), self.sync()])
